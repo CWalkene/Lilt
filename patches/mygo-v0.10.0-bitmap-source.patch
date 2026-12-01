@@ -1,8 +1,8 @@
 diff --git a/ui/bitmap.go b/ui/bitmap.go
-index f332346..392feb7 100644
+index 1cff2fa..e80196d 100644
 --- a/ui/bitmap.go
 +++ b/ui/bitmap.go
-@@ -126,25 +126,39 @@ func weakOf[T any, P interface {
+@@ -126,11 +126,20 @@ func weakOf[T any, P interface {
  // says. The bitmap keeps data, without a copy, to decode it again after
  // ReleasePixels.
  func DecodeBitmap(data []byte) (*Bitmap, error) {
@@ -25,6 +25,8 @@ index f332346..392feb7 100644
 +	return &Bitmap{img: s, w: s.W, h: s.H, remake: func() (*scene.Image, error) { return decodeImage(data) }}, img, nil
  }
  
+ // DecodeBitmapScaled decodes as DecodeBitmap, to a bitmap no longer on either
+@@ -184,15 +193,20 @@ func shrinkImage(s *scene.Image, maxSide int) *scene.Image {
  // decodeImage decodes the bytes to a premultiplied RGBA bitmap, upright
  // as a JPEG's EXIF orientation says.
  func decodeImage(data []byte) (*scene.Image, error) {

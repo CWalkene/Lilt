@@ -1,8 +1,8 @@
 diff --git a/window.go b/window.go
-index ff46aab..05f9990 100644
+index 298e5bc..1416b53 100644
 --- a/window.go
 +++ b/window.go
-@@ -278,10 +278,10 @@ type WindowStateStore interface {
+@@ -282,10 +282,10 @@ type WindowStateStore interface {
  	// an error) windows get their options.
  	LoadWindowStates() (map[string]WindowState, error)
  	// SaveWindowStates replaces the saved states with states, which the
@@ -17,7 +17,7 @@ index ff46aab..05f9990 100644
  	SaveWindowStates(states map[string]WindowState) error
  }
  
-@@ -968,7 +968,7 @@ func (w *Window) Destroy() { onMain(w.destroy) }
+@@ -976,7 +976,7 @@ func (w *Window) Destroy() { onMain(w.destroy) }
  
  func (w *Window) destroy() {
  	if n := w.native; n != nil {
@@ -26,7 +26,7 @@ index ff46aab..05f9990 100644
  		n.Close()
  		// Backends report Closed synchronously, but be defensive.
  		(&windowHandler{w}).Closed()
-@@ -1046,6 +1046,9 @@ func (w *Window) Hide() {
+@@ -1054,6 +1054,9 @@ func (w *Window) Hide() {
  		if w.native == nil || !w.native.IsVisible() {
  			return
  		}
@@ -36,7 +36,7 @@ index ff46aab..05f9990 100644
  		w.native.Hide()
  		fire(&w.onHide)
  	})
-@@ -2208,7 +2211,7 @@ func (h *windowHandler) ShouldClose() bool {
+@@ -2223,7 +2226,7 @@ func (h *windowHandler) ShouldClose() bool {
  	e := &CloseEvent{Window: h.w}
  	fire1(&h.w.onClose, e)
  	if !e.prevented {
@@ -45,7 +45,7 @@ index ff46aab..05f9990 100644
  	}
  	return !e.prevented
  }
-@@ -2293,9 +2296,14 @@ func (h *windowHandler) MenuItemClicked(id int) {
+@@ -2308,9 +2311,14 @@ func (h *windowHandler) MenuItemClicked(id int) {
  	}
  }
  

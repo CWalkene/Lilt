@@ -186,6 +186,27 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends nsis
 
+      - name: Filter changelog for update manifests
+        run: |
+          set -euo pipefail
+
+          # 应用内更新清单省略仅供 GitHub Release 展示的下载指南和引用块。
+          awk '
+            { sub(/\r$/, "") }
+            /^## / { skip = 0; print; next }
+            /^### 下载指南[[:space:]]*$/ { skip = 1; next }
+            skip { next }
+            /^[[:space:]]*>/ { next }
+            { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/CHANGELOG.md"
+
+          awk -v heading="## ${GITHUB_REF_NAME#v}" '
+            /^## / { inside = ($0 == heading); next }
+            inside { print }
+          ' "$RUNNER_TEMP/CHANGELOG.md" | sed '/./,$!d' > "$RUNNER_TEMP/manifest-notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/manifest-notes.md"
+          mv "$RUNNER_TEMP/CHANGELOG.md" CHANGELOG.md
+
       - name: Build and upload signed packages
         env:
           GH_TOKEN: ${{ github.token }}

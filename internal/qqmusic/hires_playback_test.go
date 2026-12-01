@@ -2,6 +2,7 @@ package qqmusic
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,27 @@ import (
 	"strings"
 	"testing"
 )
+
+// Canceling a playback lookup also cancels the HTTP request resolving its URL.
+func TestSongURLContextCancelsRequest(t *testing.T) {
+	previous, prior := httpClient, sessionSnapshot()
+	t.Cleanup(func() { httpClient = previous; setSession(prior) })
+	setSession(Session{})
+	track := Track{ID: 8892, MID: "cancelSong"}
+	RememberTracks([]Track{track})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	httpClient = &http.Client{Transport: authRoundTripper(func(r *http.Request) (*http.Response, error) {
+		cancel()
+		if err := r.Context().Err(); err != context.Canceled {
+			t.Fatalf("playback HTTP request was not canceled: %v", err)
+		}
+		return nil, r.Context().Err()
+	})}
+	if _, err := SongURLContext(ctx, track.ID, "standard"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("playback lookup returned %v, want context cancellation", err)
+	}
+}
 
 func TestHiResPlaybackAndFallback(t *testing.T) {
 	for _, mode := range []string{"hires", "permission", "empty", "403", "404", "HTML", "low resolution", "320k", "128k", "connection", "old queue"} {
@@ -152,6 +174,7 @@ func TestHiResProbeHeader(t *testing.T) {
 		{"server ignores Range", header, 200, true},
 		{"ID3 prefix", append([]byte{'I', 'D', '3', 4, 0, 0, 0, 0, 0, 0}, header...), 206, true},
 		{"missing resource", header, 404, false},
+		{"server error falls back", header, 502, false},
 		{"HTML response", []byte("<html>not audio</html>"), 200, false},
 		{"truncated header", header[:30], 206, false},
 	} {
@@ -164,10 +187,13 @@ func TestHiResProbeHeader(t *testing.T) {
 				}
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(bytes.NewReader(tc.body))}, nil
 			})}
-			info, _, err := inspectFLACStream("https://dl.stream.qqmusic.qq.com/RS01test.flac?vkey=private")
+			info, _, err := inspectFLACStream(t.Context(), "https://dl.stream.qqmusic.qq.com/RS01test.flac?vkey=private")
 			if !tc.ok {
 				if err == nil {
 					t.Fatal("accepted unavailable or invalid audio")
+				}
+				if tc.status == 502 && !errors.Is(err, ErrUnavailable) {
+					t.Fatalf("HTTP 502 returned %v, want ErrUnavailable for quality fallback", err)
 				}
 				return
 			}
@@ -185,6 +211,22 @@ func TestHiResProbeErrorRedactsURL(t *testing.T) {
 	err := &url.Error{Op: "Get", URL: "https://example.com/?vkey=private", Err: errors.New("private")}
 	if message := hiResProbeError(err); strings.Contains(message, "private") || strings.Contains(message, "example.com") {
 		t.Fatal("diagnostics leaked signed URL")
+	}
+}
+
+// Stream domain validation normalizes host casing and rejects userinfo or non-QQ hosts.
+func TestValidStreamDomainHardening(t *testing.T) {
+	if !validStreamDomain("https://DL.STREAM.QQMUSIC.QQ.COM/song.flac") {
+		t.Fatal("rejected valid uppercase QQ stream host")
+	}
+	for _, raw := range []string{
+		"https://user:pass@dl.stream.qqmusic.qq.com/song.flac",
+		"https://qqmusic.qq.com@evil.example/song.flac",
+		"//dl.stream.qqmusic.qq.com/song.flac",
+	} {
+		if validStreamDomain(raw) {
+			t.Fatalf("accepted unsafe stream domain %q", raw)
+		}
 	}
 }
 

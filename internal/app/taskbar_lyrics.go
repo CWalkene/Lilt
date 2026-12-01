@@ -27,6 +27,7 @@ type taskbarLyrics struct {
 	coverEntered      time.Time
 	controlsHovered   bool
 	controlsLeft      time.Time
+	controlsInfo      ui.Handle
 	coverReady        bool
 	coverMainFocused  bool
 	coverFocusSet     bool

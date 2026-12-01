@@ -1,6 +1,7 @@
 package qqmusic
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -15,11 +16,11 @@ import (
 	"lilt/internal/lyrics"
 )
 
-func trackForPlayback(id int64) (Track, error) {
+func trackForPlayback(ctx context.Context, id int64) (Track, error) {
 	if t, ok := knownTrack(id); ok && t.MID != "" && !t.NeedsDetails {
 		return t, nil
 	}
-	tracks, err := SongDetails([]int64{id})
+	tracks, err := songDetails(ctx, []int64{id})
 	if err != nil {
 		return Track{}, err
 	}
@@ -31,10 +32,18 @@ func trackForPlayback(id int64) (Track, error) {
 
 // SongURL asks QQ for a full stream at the requested quality, falling back to MP3.
 func SongURL(id int64, level string) (*Stream, error) {
+	return SongURLContext(context.Background(), id, level)
+}
+
+// SongURLContext resolves the playback address and cancels any probes with ctx.
+func SongURLContext(ctx context.Context, id int64, level string) (*Stream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := sessionRefreshError(); err != nil {
 		return nil, err
 	}
-	t, err := trackForPlayback(id)
+	t, err := trackForPlayback(ctx, id)
 	if err != nil {
 		if prompt := sessionRefreshError(); prompt != nil {
 			return nil, prompt
@@ -43,7 +52,7 @@ func SongURL(id int64, level string) (*Stream, error) {
 	}
 	// Queues saved before Hi-Res support may have all other playback fields.
 	if level == "hires" && sessionSnapshot().MusicKey != "" && t.SizeHiRes == 0 {
-		tracks, err := SongDetails([]int64{id})
+		tracks, err := songDetails(ctx, []int64{id})
 		if err != nil {
 			if prompt := sessionRefreshError(); prompt != nil {
 				return nil, prompt
@@ -95,7 +104,7 @@ func SongURL(id int64, level string) (*Stream, error) {
 		} else {
 			param["ctx"] = 0
 		}
-		if err := rpc(module, method, param, &data); err != nil {
+		if err := rpcWithCommContext(ctx, module, method, param, &data, nil, nil); err != nil {
 			if prompt := sessionRefreshError(); prompt != nil {
 				return nil, prompt
 			}
@@ -142,7 +151,10 @@ func SongURL(id int64, level string) (*Stream, error) {
 					}
 				}
 				if domain == "" {
-					domain = selectStreamDomain(guid, entry.PURL)
+					domain = selectStreamDomain(ctx, guid, entry.PURL)
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
 				}
 				u, err := url.Parse(domain)
 				if err != nil {
@@ -156,7 +168,7 @@ func SongURL(id int64, level string) (*Stream, error) {
 			}
 			size := q.size
 			if q.level == "hires" {
-				info, actualSize, err := inspectFLACStream(streamURL)
+				info, actualSize, err := inspectFLACStream(ctx, streamURL)
 				if errors.Is(err, ErrUnavailable) {
 					continue
 				}
@@ -188,7 +200,7 @@ func validStreamDomain(raw string) bool {
 	host := strings.ToLower(u.Hostname())
 	return host == "qqmusic.qq.com" || strings.HasSuffix(host, ".qqmusic.qq.com") || strings.HasSuffix(host, ".qq.com")
 }
-func streamResponds(domain, purl string) bool {
+func streamResponds(ctx context.Context, domain, purl string) bool {
 	u, err := url.Parse(domain)
 	if err != nil {
 		return false
@@ -201,7 +213,7 @@ func streamResponds(domain, purl string) bool {
 	if !validStreamDomain(target) {
 		return false
 	}
-	req, err := http.NewRequest(http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return false
 	}
@@ -214,17 +226,17 @@ func streamResponds(domain, purl string) bool {
 	res.Body.Close()
 	return res.StatusCode == http.StatusOK || res.StatusCode == http.StatusPartialContent
 }
-func selectStreamDomain(guid, purl string) string {
+func selectStreamDomain(ctx context.Context, guid, purl string) string {
 	const preferred = "http://sjy6.stream.qqmusic.qq.com/"
-	if streamResponds(preferred, purl) {
+	if streamResponds(ctx, preferred, purl) {
 		return preferred
 	}
 	var data struct {
 		SIP []string `json:"sip"`
 	}
-	if rpc("music.audioCdnDispatch.cdnDispatch", "GetCdnDispatch", map[string]any{"guid": guid, "uid": "0", "use_new_domain": 1, "use_ipv6": 1}, &data) == nil {
+	if rpcWithCommContext(ctx, "music.audioCdnDispatch.cdnDispatch", "GetCdnDispatch", map[string]any{"guid": guid, "uid": "0", "use_new_domain": 1, "use_ipv6": 1}, &data, nil, nil) == nil {
 		for _, sip := range data.SIP {
-			if validStreamDomain(sip) && streamResponds(sip, purl) {
+			if validStreamDomain(sip) && streamResponds(ctx, sip, purl) {
 				return sip
 			}
 		}
@@ -234,7 +246,7 @@ func selectStreamDomain(guid, purl string) string {
 
 // Lyrics prefers QQ's real word timings, with the old LRC service as a fallback.
 func Lyrics(id int64) (lrc, translation, timed string, err error) {
-	t, err := trackForPlayback(id)
+	t, err := trackForPlayback(context.Background(), id)
 	if err != nil {
 		return "", "", "", err
 	}
