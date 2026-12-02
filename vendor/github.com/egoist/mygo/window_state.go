@@ -19,8 +19,8 @@ import (
 // app set its own. It is captured shortly after the window moves, resizes
 // or changes state, when it settled (maximizing and full screen
 // transitions resize the window on the way), and when it closes; it is
-// saved when a window hides, minimizes or closes, and when the app quits,
-// until App.ClearWindowStates.
+// saved when a window hides, minimizes or closes, when requested by
+// SaveStateOnSettle, and when the app quits, until App.ClearWindowStates.
 
 const windowStateFile = "window-state.json"
 
@@ -126,8 +126,9 @@ func (f stateFile) SaveWindowStates(states map[string]WindowState) error {
 }
 
 // restoreWindowState applies the state saved under key to p, if the
-// window would show on a connected display. Otherwise the window keeps
-// its saved size, as far as the display allows, and is centered.
+// window would show on a connected display, fitted to that display's
+// work area. Otherwise the window keeps its saved size, as far as the
+// display allows, and is centered.
 func restoreWindowState(key string, p *platform.WindowOptions) {
 	loadWindowStates()
 	st, ok := windowStates.byKey[key]
@@ -153,8 +154,12 @@ func restoreWindowStateFrom(st WindowState, p *platform.WindowOptions, b platfor
 		return
 	}
 	displays := b.Screen().Displays()
-	if onDisplay(r, displays) && (!inPixels || (pixels.Width <= 0 && sameScale(displays))) {
-		p.X, p.Y = r.X, r.Y
+	if work, ok := displayOf(r, displays); ok && (!inPixels || (pixels.Width <= 0 && sameScale(displays))) {
+		// The display may not be the one the state was saved on, or be
+		// smaller now: a window taller than it would have its title bar
+		// under the menu bar, out of reach.
+		f := platform.FitWindow(platform.Rect(r), work, 100, 50)
+		p.X, p.Y, p.Width, p.Height = f.X, f.Y, f.Width, f.Height
 		p.Center = false
 		return
 	}
@@ -176,46 +181,72 @@ func sameScale(displays []platform.Display) bool {
 	return true
 }
 
-// onDisplay reports whether enough of r shows on a display to reach it.
-func onDisplay(r Rectangle, displays []platform.Display) bool {
+// displayOf returns the work area of the display with the most of r,
+// among those where enough of r shows to reach it, and whether there is
+// one.
+func displayOf(r Rectangle, displays []platform.Display) (platform.Rect, bool) {
+	var work platform.Rect
+	largest := -1
 	for _, d := range displays {
 		a := d.WorkArea
 		w := min(a.X+a.Width, r.X+r.Width) - max(a.X, r.X)
 		h := min(a.Y+a.Height, r.Y+r.Height) - max(a.Y, r.Y)
-		if w >= min(100, r.Width) && h >= min(50, r.Height) {
-			return true
+		if w >= min(100, r.Width) && h >= min(50, r.Height) && w*h > largest {
+			work, largest = a, w*h
 		}
 	}
-	return false
+	return work, largest >= 0
 }
 
 // initState records the state of a window just created with the options
 // p. A window that starts maximized or full screen has not shown its normal
 // bounds yet, so they are the requested ones.
 func (w *Window) initState(p *platform.WindowOptions) {
+	if w.stateKey == "" {
+		w.captureDevWindow()
+		return
+	}
 	if windowStates.cleared {
 		return
 	}
 	if _, ok := windowStates.byKey[w.stateKey]; !ok && (p.Maximized || p.FullScreen) {
-		st := WindowState{X: p.X, Y: p.Y, Width: p.Width, Height: p.Height, Maximized: p.Maximized, FullScreen: p.FullScreen}
-		if p.Center {
-			for _, d := range backend().Screen().Displays() {
-				if d.Primary {
-					st.X = d.WorkArea.X + (d.WorkArea.Width-st.Width)/2
-					st.Y = d.WorkArea.Y + (d.WorkArea.Height-st.Height)/2
-				}
-			}
-		}
-		windowStates.byKey[w.stateKey] = st
+		windowStates.byKey[w.stateKey] = requestedState(p)
 		windowStates.dirty = true
 		return
 	}
 	w.captureState()
 }
 
+// requestedState is the state of a window that the options p ask for,
+// centered on the primary display for Center.
+func requestedState(p *platform.WindowOptions) WindowState {
+	st := WindowState{X: p.X, Y: p.Y, Width: p.Width, Height: p.Height, Maximized: p.Maximized, FullScreen: p.FullScreen}
+	if p.Center {
+		for _, d := range backend().Screen().Displays() {
+			if d.Primary {
+				st.X = d.WorkArea.X + (d.WorkArea.Width-st.Width)/2
+				st.Y = d.WorkArea.Y + (d.WorkArea.Height-st.Height)/2
+			}
+		}
+	}
+	return st
+}
+
+// SaveStateOnSettle saves the window's StateKey state once its bounds
+// stop changing. It takes no action without a StateKey or in a browser.
+func (w *Window) SaveStateOnSettle() {
+	onMain(func() {
+		if w.stateKey == "" || w.native == nil || windowStates.cleared {
+			return
+		}
+		w.stateSavePending = true
+		w.stateChanged()
+	})
+}
+
 // stateChanged captures the window's state once it stopped changing.
 func (w *Window) stateChanged() {
-	if w.stateKey == "" || windowStates.cleared {
+	if w.devSlot == 0 && (w.stateKey == "" || windowStates.cleared) {
 		return
 	}
 	// Keep the mode even if the window is minimized before the bounds settle.
@@ -231,11 +262,23 @@ func (w *Window) stateChanged() {
 		w.stateTimer.Reset(windowStateDelay)
 		return
 	}
-	w.stateTimer = time.AfterFunc(windowStateDelay, func() { postMain(w.captureState) })
+	w.stateTimer = time.AfterFunc(windowStateDelay, func() { postMain(w.settleState) })
+}
+
+func (w *Window) settleState() {
+	w.captureState()
+	if w.stateSavePending {
+		w.stateSavePending = false
+		saveWindowStates()
+	}
 }
 
 // captureState records the window's current state under its key.
 func (w *Window) captureState() {
+	if w.devSlot > 0 {
+		w.captureDevWindow()
+		return
+	}
 	n := w.native
 	if w.stateKey == "" || n == nil || windowStates.cleared {
 		return
@@ -285,6 +328,7 @@ func (w *Window) saveState() {
 		w.stateTimer.Stop()
 		w.stateTimer = nil
 	}
+	w.stateSavePending = false
 	w.captureState()
 	saveWindowStates()
 }
