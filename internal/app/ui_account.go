@@ -354,13 +354,19 @@ func (a *app) profileName() string {
 
 // accountRow sits at the foot of the sidebar: who is signed in, with a
 // dropdown to open their page or sign out, or a way to sign in.
-func (a *app) accountRow(c *ui.Context, glide *hoverGlideTarget) {
+func (a *app) accountRow(c *ui.Context) {
 	p := a.pal
 	b := ui.ButtonBase(c.Key("account")).Height(40).PaddingX(8).Gap(10).Radius(10).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
-	glide.row(b, a.accountOpen, b.Hovered())
-	if a.accountOpen {
-		b.Background(a.sidebarColors(c).accountOpenBg)
+	sc := a.sidebarColors(c)
+	active := b.FocusVisible() || b.Hovered()
+	bg := ui.Transparent
+	switch {
+	case a.accountOpen:
+		bg = sc.accountOpenBg
+	case active:
+		bg = sc.hoverFill
 	}
+	b.Background(bg)
 	fg := sidebarForeground(b, p, p.muted, true)
 	if a.profile == nil {
 		status := "未登录"
@@ -471,7 +477,7 @@ func (a *app) menuItem(c *ui.Context, icon *ui.SVG, label, shortcut string) ui.E
 // myPlaylists lists the listener's playlists under a header that opens
 // and closes them: those they made, if mine, with a button to make one
 // and a menu to rename them.
-func (a *app) myPlaylists(c *ui.Context, title string, lists []qqmusic.Playlist, mine bool, collapsed *bool, allowHover bool, glide *hoverGlideTarget) {
+func (a *app) myPlaylists(c *ui.Context, title string, lists []qqmusic.Playlist, mine bool, collapsed *bool, allowHover bool) {
 	if len(lists) == 0 {
 		return
 	}
@@ -503,7 +509,6 @@ func (a *app) myPlaylists(c *ui.Context, title string, lists []qqmusic.Playlist,
 		pl := &lists[i]
 		selected := a.route.page == pagePlaylist && a.route.id == pl.ID && !a.nowPlaying
 		b := ui.ButtonBase(c.Key(pl.ID)).Height(34).PaddingX(7).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(pl.Name)
-		glide.row(b, selected, allowHover && b.Hovered())
 		fg := a.styleSidebarItem(c, b, selected, allowHover)
 		b.Children(func() {
 			a.cover(c, pl.Cover(), 80, 22, 5)

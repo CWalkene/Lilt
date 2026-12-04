@@ -218,39 +218,34 @@ func (a *app) sidebar(c *ui.Context) {
 	// Where nothing in it takes the press, the sidebar moves the window, as
 	// the title bar it reaches up into would.
 	side := ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(4).DragWindow()
-	glide := hoverGlide(c, side, a.sidebarColors(c).hoverFill, 8, 220*time.Millisecond, 0, 0)
 	side.Children(func() {
 		a.searchField(c)
 
 		nav := ui.Scroll(c.Key("nav")).TrackScroll(&a.navScroll).Grow(1).Margin(0, -6).Padding(0, 6).Gap(4)
 		allowHover := scrollHoverAllowed(c, nav, a.navScroll.Y)
 		nav.Children(func() {
-			a.navItem(c, iconHome, "首页", route{page: pageHome}, allowHover, glide)
-			a.navItem(c, iconDaily, "每日推荐", route{page: pageDaily}, allowHover, glide)
-			a.navItem(c, iconRadio, "电台", route{page: pageFM}, allowHover, glide)
-			a.navItem(c, iconCharts, "排行榜", route{page: pageCharts}, allowHover, glide)
-			a.navItem(c, iconPurchased, "已购音乐", route{page: pagePurchased, tab: purchasedAlbums}, allowHover, glide)
+			a.navItem(c, iconHome, "首页", route{page: pageHome}, allowHover)
+			a.navItem(c, iconDaily, "每日推荐", route{page: pageDaily}, allowHover)
+			a.navItem(c, iconRadio, "电台", route{page: pageFM}, allowHover)
+			a.navItem(c, iconCharts, "排行榜", route{page: pageCharts}, allowHover)
+			a.navItem(c, iconPurchased, "已购音乐", route{page: pagePurchased, tab: purchasedAlbums}, allowHover)
 			if a.searched.query != "" {
-				a.navItem(c, iconSearch, "搜索结果", a.searched, allowHover, glide)
+				a.navItem(c, iconSearch, "搜索结果", a.searched, allowHover)
 			}
-			a.myPlaylists(c, "我的歌单", a.mine, true, &a.mineCollapsed, allowHover, glide)
-			a.myPlaylists(c, "收藏的歌单", a.saved, false, &a.savedCollapsed, allowHover, glide)
+			a.myPlaylists(c, "我的歌单", a.mine, true, &a.mineCollapsed, allowHover)
+			a.myPlaylists(c, "收藏的歌单", a.saved, false, &a.savedCollapsed, allowHover)
 		})
-		if glide.active || glide.anchor {
-			glide.clip, glide.hasClip = nav.LayoutBounds(), true
-		}
 
 		a.sidebarUpdateButton(c)
-		a.navItem(c, iconSettings, "设置", route{page: pageSettings}, true, glide)
-		a.accountRow(c, glide)
+		a.navItem(c, iconSettings, "设置", route{page: pageSettings}, true)
+		a.accountRow(c)
 	})
 }
 
-func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route, allowHover bool, glide *hoverGlideTarget) {
+func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route, allowHover bool) {
 	p := a.pal
 	selected := a.route.page == r.page && !a.nowPlaying
 	b := ui.ButtonBase(c.Key(label)).Height(34).PaddingX(9).Gap(10).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label)
-	glide.row(b, selected, allowHover && b.Hovered())
 	fg := a.styleSidebarItem(c, b, selected, allowHover)
 	color := fg
 	if selected {
@@ -273,9 +268,14 @@ func (a *app) navItem(c *ui.Context, icon *ui.SVG, label string, r route, allowH
 // distinct from hover across solid, Mica and Acrylic surfaces.
 func (a *app) styleSidebarItem(c *ui.Context, b ui.Element, selected, allowHover bool) ui.Color {
 	p := a.pal
+	sc := a.sidebarColors(c)
+	active := b.FocusVisible() || (allowHover && b.Hovered())
 	bg := ui.Transparent
-	if selected {
-		bg = a.sidebarColors(c).selectedBg
+	switch {
+	case selected:
+		bg = sc.selectedBg
+	case active:
+		bg = sc.hoverFill
 	}
 	// Keep the existing inset without drawing a frame around the selection.
 	b.Selected(selected).Border(1, ui.Transparent).Background(bg)
@@ -287,9 +287,9 @@ func (a *app) styleSidebarItem(c *ui.Context, b ui.Element, selected, allowHover
 
 func sidebarForeground(b ui.Element, p palette, resting ui.Color, allowHover bool) ui.Color {
 	if b.FocusVisible() || (allowHover && b.Hovered()) {
-		resting = p.text
+		return p.text
 	}
-	return b.AnimateColor("fg", resting, ui.Animation{Duration: 120 * time.Millisecond})
+	return resting
 }
 
 type sidebarPalette struct {
