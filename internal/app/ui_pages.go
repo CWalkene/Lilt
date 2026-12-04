@@ -378,7 +378,6 @@ func (a *app) trackRowsWithKey(c *ui.Context, key any, state *listScrollState, t
 	rows := len(tracks) + 1 + len(footer)
 	list := ui.List(c.Key(key), &state.ListState, rows).TrackScroll(&state.scroll)
 	allowHover := scrollHoverAllowed(c, list, state.scroll.Y)
-	glide := hoverGlide(c, list, quietHoverTint(p), 10, listHoverGlideDuration, top, bottom)
 	list.Grow(1).Padding(top+pageGap, pagePad-12, bottom+32, pagePad-12).ScrollbarInsets(top, 0, bottom, 0).
 		Rows(func(item ui.ListRow) {
 			c := item.Context
@@ -410,26 +409,20 @@ func (a *app) trackRowsWithKey(c *ui.Context, key any, state *listScrollState, t
 				currentTop, measured = r.Y+float32(current-i)*trackRowHeight, true
 			}
 			hovered := allowHover && row.Hovered()
-			glide.background(row, p, playing, hovered)
-			revealed := rowHoverReveal(c, row, hovered)
+			row.Background(quietRowBackground(row, p, playing, hovered))
+			revealed := rowHoverReveal(row, hovered)
 			if !tr.Playable() {
 				row.Opacity(0.42)
 			}
 			row.Children(func() {
-				slot := ui.Box(c).Size(26, 20).Center()
-				playAlpha := slot.AnimateTo("play-icon", b2f(!playing && revealed && tr.Playable()), ui.Animation{Duration: rowHoverFadeDuration})
-				slot.Children(func() {
-					if playing {
+				ui.Box(c).Size(26, 20).Center().Children(func() {
+					switch {
+					case playing:
 						a.nowPlayingBars(c, p.accent)
-						return
-					}
-					if 1-playAlpha > 0.01 {
-						ui.Textf(c, "%d", i+1).FontSize(13).FontFeatures("tnum").TextColor(p.faint).Opacity(1 - playAlpha)
-					}
-					if playAlpha > 0.01 {
-						ui.Box(c).Absolute().Fill().Center().Opacity(playAlpha).PassThrough().Children(func() {
-							ui.Icon(c, iconPlay).Size(13, 13).TextColor(p.text)
-						})
+					case revealed && tr.Playable():
+						ui.Icon(c, iconPlay).Size(13, 13).TextColor(p.text)
+					default:
+						ui.Textf(c, "%d", i+1).FontSize(13).FontFeatures("tnum").TextColor(p.faint)
 					}
 				})
 				if covers {

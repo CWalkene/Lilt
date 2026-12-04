@@ -306,7 +306,7 @@ func TestCurrentEntryTogglesPlayback(t *testing.T) {
 					case "queue":
 						a.queuePane(c)
 					case "podcast":
-						a.programRow(c, d, 0, a.pl.Current(), true, nil)
+						a.programRow(c, d, 0, a.pl.Current(), true)
 					}
 				})
 			}

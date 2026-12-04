@@ -308,7 +308,7 @@ func (a *app) searchPage(c *ui.Context) {
 		})
 		return
 	}
-	a.scrollPageRows(c, func(allowHover bool, glide *hoverGlideTarget) {
+	a.scrollPageRows(c, func(allowHover bool) {
 		header(c)
 		res := &d.res
 		switch r.kind {
@@ -322,11 +322,11 @@ func (a *app) searchPage(c *ui.Context) {
 			a.albumGrid(c, res.Albums)
 		case qqmusic.SearchUsers:
 			for i := range res.Users {
-				a.userRow(c.Key(res.Users[i].UserID), &res.Users[i], allowHover, glide)
+				a.userRow(c.Key(res.Users[i].UserID), &res.Users[i], allowHover)
 			}
 		case qqmusic.SearchPodcasts:
 			for i := range res.Podcasts {
-				a.podcastRow(c.Key(res.Podcasts[i].ID), &res.Podcasts[i], allowHover, glide)
+				a.podcastRow(c.Key(res.Podcasts[i].ID), &res.Podcasts[i], allowHover)
 			}
 		}
 		if !d.page.loaded && d.page.loading {

@@ -524,9 +524,8 @@ func (a *app) dailyPlayButton(c *ui.Context, songs []qqmusic.Track, ours, playin
 // another starts the day's queue from that song.
 func (a *app) dailyPicks(c *ui.Context, songs []qqmusic.Track, allowHover bool) {
 	cur := a.pl.Current()
-	p := palette{dark: true, hover: white.Alpha(0.08)}
+	p := palette{dark: true, hover: white.Alpha(0.08), press: white.Alpha(0.14)}
 	picks := ui.Column(c.Key("picks")).Width(236).Shrink(0).Gap(2)
-	glide := hoverGlide(c, picks, quietHoverTint(p), 12, listHoverGlideDuration, 0, 0)
 	picks.Children(func() {
 		for i := range min(3, len(songs)) {
 			tr := &songs[i]
@@ -534,23 +533,17 @@ func (a *app) dailyPicks(c *ui.Context, songs []qqmusic.Track, allowHover bool) 
 				ContextMenu(a.songItems(tr, 0))
 			current := cur != nil && cur.ID == tr.ID
 			hovered := allowHover && row.Hovered()
-			glide.background(row, p, current, hovered)
-			revealed := rowHoverReveal(c, row, hovered)
+			row.Background(quietRowBackground(row, p, current, hovered))
+			revealed := rowHoverReveal(row, hovered)
 			row.Children(func() {
-				slot := ui.Box(c).Size(18, 18).Center()
-				playAlpha := slot.AnimateTo("play-icon", b2f(!current && revealed && tr.Playable()), ui.Animation{Duration: rowHoverFadeDuration})
-				slot.Children(func() {
-					if current {
+				ui.Box(c).Size(18, 18).Center().Children(func() {
+					switch {
+					case current:
 						a.nowPlayingBars(c, white)
-						return
-					}
-					if 1-playAlpha > 0.01 {
-						ui.Textf(c, "%02d", i+1).FontSize(12).FontWeight(700).FontFeatures("tnum").TextColor(white.Alpha(0.46)).Opacity(1 - playAlpha)
-					}
-					if playAlpha > 0.01 {
-						ui.Box(c).Absolute().Fill().Center().Opacity(playAlpha).PassThrough().Children(func() {
-							ui.Icon(c, iconPlay).Size(13, 13).TextColor(white)
-						})
+					case revealed && tr.Playable():
+						ui.Icon(c, iconPlay).Size(13, 13).TextColor(white)
+					default:
+						ui.Textf(c, "%02d", i+1).FontSize(12).FontWeight(700).FontFeatures("tnum").TextColor(white.Alpha(0.46))
 					}
 				})
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {

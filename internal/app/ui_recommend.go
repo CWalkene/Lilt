@@ -254,20 +254,15 @@ func (a *app) songShelfRow(c *ui.Context, shelf *qqmusic.SongShelf, i int, allow
 			Disabled(!tr.Playable()).OnClick(func() { a.playShelfSong(shelf, i) })
 		hovered := allowHover && row.Hovered()
 		row.Background(quietRowBackground(b, p, current, hovered))
-		revealed := rowHoverReveal(c, b, hovered)
+		revealed := rowHoverReveal(b, hovered)
 		if !tr.Playable() {
 			b.Opacity(0.42)
 		}
 		b.Children(func() {
-			coverSlot := ui.Box(c).Size(48, 48).Radius(6)
-			overlayAlpha := coverSlot.AnimateTo("play-overlay", b2f(current || (revealed && tr.Playable())), ui.Animation{Duration: rowHoverFadeDuration})
-			if current {
-				overlayAlpha = 1
-			}
-			coverSlot.Children(func() {
+			ui.Box(c).Size(48, 48).Radius(6).Children(func() {
 				a.coverFill(c, tr.Album.PicURL, 120, 6)
-				if overlayAlpha > 0.01 {
-					ui.Box(c).Absolute().Fill().Radius(6).Center().Background(radixBlack(5)).Opacity(overlayAlpha).PassThrough().Children(func() {
+				if current || (revealed && tr.Playable()) {
+					ui.Box(c).Absolute().Fill().Radius(6).Center().Background(radixBlack(5)).PassThrough().Children(func() {
 						if current && a.pl.Playing() {
 							a.nowPlayingBars(c, radixPaper)
 						} else {

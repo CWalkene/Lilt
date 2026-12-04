@@ -273,7 +273,7 @@ func (a *app) userPage(c *ui.Context) {
 	}
 	u := d.user
 	own := a.profile != nil && a.profile.UserID == id
-	a.scrollPageRows(c, func(allowHover bool, glide *hoverGlideTarget) {
+	a.scrollPageRows(c, func(allowHover bool) {
 		ui.Row(c).Gap(28).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Size(artistPhotoSize, artistPhotoSize).Radius(artistPhotoSize/2).Shadow(0, 18, 40, -10, p.cardShade).Children(func() {
 				a.coverFill(c, u.AvatarURL, 600, artistPhotoSize/2)
@@ -307,13 +307,9 @@ func (a *app) userPage(c *ui.Context) {
 				a.empty(c, "还没有订阅播客")
 			}
 			columns := a.columns(c, 340)
-			var podcastGlide *hoverGlideTarget
-			if columns == 1 {
-				podcastGlide = glide
-			}
 			ui.Grid(c).Columns(columns).GapX(8).GapY(4).Margin(0, -12).Children(func() {
 				for i := range d.podcasts {
-					a.podcastRow(c.Key(d.podcasts[i].ID), &d.podcasts[i], allowHover, podcastGlide)
+					a.podcastRow(c.Key(d.podcasts[i].ID), &d.podcasts[i], allowHover)
 				}
 			})
 		}
@@ -332,11 +328,11 @@ func (a *app) userPage(c *ui.Context) {
 }
 
 // userRow is a user in a list, opening their page.
-func (a *app) userRow(c *ui.Context, u *qqmusic.User, allowHover bool, glide *hoverGlideTarget) {
+func (a *app) userRow(c *ui.Context, u *qqmusic.User, allowHover bool) {
 	p := a.pal
 	row := ui.ButtonBase(c).Padding(10, 12).Gap(14).Radius(10).AlignItems(ui.Center).FocusRing(false).Label(u.Nickname)
 	hovered := allowHover && row.Hovered()
-	glide.background(row, p, false, hovered)
+	row.Background(quietRowBackground(row, p, false, hovered))
 	metaColor := p.muted
 	if hovered {
 		metaColor = p.muted.Mix(p.text, 0.22)

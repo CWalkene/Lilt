@@ -327,16 +327,14 @@ func (a *app) scrollPageWithState(c *ui.Context, state *ui.ScrollState, content 
 	})
 }
 
-func (a *app) scrollPageRows(c *ui.Context, content func(allowHover bool, glide *hoverGlideTarget)) {
+func (a *app) scrollPageRows(c *ui.Context, content func(allowHover bool)) {
 	state := &a.pageState().scroll
 	scroll := a.pageScroll(c, state)
 	allowHover := scrollHoverAllowed(c, scroll, state.Y)
-	top, bottom := a.insets(c)
-	glide := hoverGlide(c, scroll, quietHoverTint(a.pal), 10, listHoverGlideDuration, top, bottom)
 	scroll.Children(func() {
 		a.startMark(c)
 		defer a.endMark(c)
-		content(allowHover, glide)
+		content(allowHover)
 	})
 }
 

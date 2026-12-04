@@ -866,7 +866,6 @@ func (a *app) queueTracks(c *ui.Context, list *ui.ListState, lastAt *int, p pale
 	scroll := ui.Local(view, "scroll", func() ui.ScrollState { return ui.ScrollState{} })
 	view.TrackScroll(scroll)
 	allowHover := scrollHoverAllowed(c, view, scroll.Y)
-	glide := hoverGlide(c, view, quietHoverTint(p), 12, listHoverGlideDuration, 0, 0)
 	return view.Rows(func(item ui.ListRow) {
 		c, r := item.Context, item.Index
 		i := order[r]
@@ -875,18 +874,16 @@ func (a *app) queueTracks(c *ui.Context, list *ui.ListState, lastAt *int, p pale
 		row := ui.ButtonBase(c.Key(i)).Height(58).PaddingX(10).Gap(14).Radius(12).AlignItems(ui.Center).FocusRing(false).Label(tr.Name).
 			ContextMenu(a.queueSongItems(tr, i))
 		hovered := allowHover && row.Hovered()
-		glide.background(row, p, playing, hovered)
-		revealed := rowHoverReveal(c, row, hovered)
+		row.Background(quietRowBackground(row, p, playing, hovered))
+		revealed := rowHoverReveal(row, hovered)
 		if !tr.Playable() {
 			row.Opacity(0.4)
 		}
 		row.Children(func() {
-			coverSlot := ui.Box(c).Size(42, 42).Shrink(0)
-			overlayAlpha := coverSlot.AnimateTo("play-overlay", b2f(revealed && tr.Playable()), ui.Animation{Duration: rowHoverFadeDuration})
-			coverSlot.Children(func() {
+			ui.Box(c).Size(42, 42).Shrink(0).Children(func() {
 				a.cover(c, tr.Album.PicURL, 96, 42, 7)
-				if overlayAlpha > 0.01 {
-					ui.Box(c).Absolute().Fill().Radius(7).Center().Background(radixBlack(5)).Opacity(overlayAlpha).PassThrough().Children(func() {
+				if revealed && tr.Playable() {
+					ui.Box(c).Absolute().Fill().Radius(7).Center().Background(radixBlack(5)).PassThrough().Children(func() {
 						icon := iconPlay
 						if playing && pl.Playing() {
 							icon = iconPause

@@ -188,7 +188,7 @@ func (a *app) podcastPage(c *ui.Context) {
 	}
 	pod := d.podcast
 	cur := a.pl.Current()
-	a.scrollPageRows(c, func(allowHover bool, glide *hoverGlideTarget) {
+	a.scrollPageRows(c, func(allowHover bool) {
 		ui.Row(c).Gap(28).AlignItems(ui.End).Padding(0, 0, 8, 0).Children(func() {
 			ui.Box(c).Size(212, 212).Radius(14).Shadow(0, 18, 40, -10, p.cardShade).Children(func() {
 				a.coverFill(c, pod.PicURL, 600, 14)
@@ -226,7 +226,7 @@ func (a *app) podcastPage(c *ui.Context) {
 		})
 		a.section(c, "节目")
 		for i := range d.programs {
-			a.programRow(c.Key(d.programs[i].ID), d, i, cur, allowHover, glide)
+			a.programRow(c.Key(d.programs[i].ID), d, i, cur, allowHover)
 		}
 		a.pageFoot(c, &d.page, func() { a.loadPrograms(id) })
 		if d.page.loaded && len(d.programs) == 0 {
@@ -236,15 +236,15 @@ func (a *app) podcastPage(c *ui.Context) {
 }
 
 // programRow is an episode in its podcast's list, which a click plays.
-func (a *app) programRow(c *ui.Context, d *podcastData, i int, cur *qqmusic.Track, allowHover bool, glide *hoverGlideTarget) {
+func (a *app) programRow(c *ui.Context, d *podcastData, i int, cur *qqmusic.Track, allowHover bool) {
 	p := a.pal
 	pr := &d.programs[i]
 	playing := cur != nil && cur.ProgramID == pr.ID
 	row := ui.ButtonBase(c).Height(60).PaddingX(12).Gap(14).Radius(8).AlignItems(ui.Center).FocusRing(false).
 		Label(pr.Name).Disabled(pr.MainSong.ID == 0)
 	hovered := allowHover && row.Hovered()
-	glide.background(row, p, playing, hovered)
-	revealed := rowHoverReveal(c, row, hovered)
+	row.Background(quietRowBackground(row, p, playing, hovered))
+	revealed := rowHoverReveal(row, hovered)
 	row.Children(func() {
 		cover := pr.CoverURL
 		if cover == "" {
@@ -258,13 +258,11 @@ func (a *app) programRow(c *ui.Context, d *podcastData, i int, cur *qqmusic.Trac
 			}
 			ui.Text(c, time.UnixMilli(pr.CreateTime).Format("2006-01-02")).FontSize(12).TextColor(p.muted)
 		})
-		slot := ui.Box(c).Size(16, 14).Center()
-		playAlpha := slot.AnimateTo("play-icon", b2f(!playing && revealed && pr.MainSong.ID != 0), ui.Animation{Duration: rowHoverFadeDuration})
-		slot.Children(func() {
+		ui.Box(c).Size(16, 14).Center().Children(func() {
 			if playing {
 				a.nowPlayingBars(c, p.accent)
-			} else if playAlpha > 0.01 {
-				ui.Icon(c, iconPlay).Size(16, 14).TextColor(p.text).Opacity(playAlpha)
+			} else if revealed && pr.MainSong.ID != 0 {
+				ui.Icon(c, iconPlay).Size(16, 14).TextColor(p.text)
 			}
 		})
 		tr := pr.Track(d.podcast)
@@ -281,11 +279,11 @@ func (a *app) programRow(c *ui.Context, d *podcastData, i int, cur *qqmusic.Trac
 }
 
 // podcastRow is a podcast in a list, opening its page.
-func (a *app) podcastRow(c *ui.Context, pod *qqmusic.Podcast, allowHover bool, glide *hoverGlideTarget) {
+func (a *app) podcastRow(c *ui.Context, pod *qqmusic.Podcast, allowHover bool) {
 	p := a.pal
 	row := ui.ButtonBase(c).Padding(10, 12).Gap(14).Radius(10).AlignItems(ui.Center).FocusRing(false).Label(pod.Name)
 	hovered := allowHover && row.Hovered()
-	glide.background(row, p, false, hovered)
+	row.Background(quietRowBackground(row, p, false, hovered))
 	metaColor := p.muted
 	if hovered {
 		metaColor = p.muted.Mix(p.text, 0.22)
