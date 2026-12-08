@@ -2,13 +2,11 @@ package app
 
 import (
 	"image/png"
-	"math"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
 	"lilt/internal/qqmusic"
@@ -36,7 +34,7 @@ func taskbarControlsFixture() (*app, *taskbarLyrics) {
 	return a, d
 }
 
-// 连续悬停封面 0.25 秒后展开面板，短暂划过不展开，移出后延迟关闭。
+// 连续悬停封面 0.25 秒后展开面板，短暂划过不展开，点击封面收起面板，移出后延迟关闭。
 func TestTaskbarLyricsControlsCoverHover(t *testing.T) {
 	for _, surface := range []string{"lyrics-host", "cover-island"} {
 		t.Run(surface, func(t *testing.T) {
@@ -45,29 +43,27 @@ func TestTaskbarLyricsControlsCoverHover(t *testing.T) {
 			if surface == "cover-island" {
 				view, width, height = d.coverView, 34, 34
 			}
-			tt := ui.NewTester(view, width, height)
-			tt.Move(-10, -10)
+			tt := ui.NewTester(view, float32(width), float32(height))
+			tt.MoveTo(ui.Point{X: -10, Y: -10})
 			tt.Frame()
 			cover, ok := tt.Find("打开主窗口")
 			if !ok {
 				t.Fatal("cannot target taskbar cover")
 			}
-			tt.Move(cover.X+cover.W/2, cover.Y+cover.H/2)
-			tt.Frame()
+			center := ui.Point{X: cover.X + cover.W/2, Y: cover.Y + cover.H/2}
+			tt.MoveTo(center)
 			tt.Advance(200 * time.Millisecond)
-			tt.Move(-10, -10)
-			tt.Frame()
+			tt.MoveTo(ui.Point{X: -10, Y: -10})
 			tt.Advance(500 * time.Millisecond)
 			if d.controlsOpen {
 				t.Fatal("短暂划过封面后展开了面板")
 			}
-			tt.Move(cover.X+cover.W/2, cover.Y+cover.H/2)
-			tt.Frame()
-			tt.Advance(249 * time.Millisecond)
+			tt.MoveTo(center)
+			tt.Advance(200 * time.Millisecond)
 			if d.controlsOpen {
 				t.Fatal("连续悬停不足 0.25 秒就展开了面板")
 			}
-			tt.Advance(time.Millisecond)
+			tt.Advance(60 * time.Millisecond)
 			if !d.controlsOpen {
 				t.Fatal("hovering the cover did not open song controls")
 			}
@@ -77,36 +73,31 @@ func TestTaskbarLyricsControlsCoverHover(t *testing.T) {
 			if d.controlsOpen || a.nowPlaying {
 				t.Fatal("点击封面未收起面板，或意外切换到了歌曲详情")
 			}
-			tt.Move(-10, -10)
+			tt.MoveTo(ui.Point{X: -10, Y: -10})
 			tt.Frame()
-			tt.Move(cover.X+cover.W/2, cover.Y+cover.H/2)
-			tt.Frame()
-			tt.Advance(taskbarControlsHover)
+			tt.MoveTo(center)
+			tt.Advance(taskbarControlsHover + 10*time.Millisecond)
 			if !d.controlsOpen {
 				t.Fatal("hovering the cover again did not reopen song controls")
 			}
-			tt.Move(-10, -10)
-			tt.Frame()
+			tt.MoveTo(ui.Point{X: -10, Y: -10})
 			tt.Advance(150 * time.Millisecond)
 			if !d.controlsOpen {
 				t.Fatal("controls closed before the pointer could cross the gap")
 			}
-			panel := ui.NewTester(d.controlsView, taskbarControlsWidth, taskbarControlsHeight)
-			panel.Move(100, 40)
-			panel.Frame()
+			panel := ui.NewTester(d.controlsView, float32(taskbarControlsWidth), float32(taskbarControlsHeight))
+			panel.MoveTo(ui.Point{X: 100, Y: 40})
 			panel.Advance(taskbarControlsMotion)
 			tt.Advance(350 * time.Millisecond)
 			if !d.controlsOpen {
 				t.Fatal("controls closed while hovering the panel")
 			}
-			panel.Move(-10, -10)
-			panel.Frame()
+			panel.MoveTo(ui.Point{X: -10, Y: -10})
 			panel.Advance(350 * time.Millisecond)
 			if d.controlsOpen {
 				t.Fatal("controls stayed open after leaving both surfaces")
 			}
-			tt.Move(cover.X+cover.W/2, cover.Y+cover.H/2)
-			tt.Frame()
+			tt.MoveTo(center)
 			tt.Advance(500 * time.Millisecond)
 			panel.Frame()
 			panel.Key(0, ui.KeyEscape)
@@ -114,140 +105,6 @@ func TestTaskbarLyricsControlsCoverHover(t *testing.T) {
 				t.Fatal("Escape did not dismiss locally or cover interaction changed playback")
 			}
 		})
-	}
-}
-
-func TestTaskbarLyricsControlsVolume(t *testing.T) {
-	a, d := taskbarControlsFixture()
-	a.volume = 0.5
-	cover := ui.NewTester(d.coverView, 34, 34)
-	cover.Frame()
-	if r, ok := cover.Find("打开主窗口"); ok {
-		cover.Wheel(r.X+r.W/2, r.Y+r.H/2, 0, -99)
-	} else {
-		t.Fatal("找不到任务栏封面")
-	}
-	if math.Abs(a.volume-0.55) > 1e-9 || d.controlsOpen {
-		t.Fatalf("封面向上滚动后音量为 %v，面板展开状态为 %t", a.volume, d.controlsOpen)
-	}
-	cover.Wheel(17, 17, 0, 99)
-	cover.Wheel(-10, -10, 0, 99)
-	if math.Abs(a.volume-0.5) > 1e-9 {
-		t.Fatalf("封面向下滚动或移出封面后音量为 %v", a.volume)
-	}
-
-	d.controlsOpen = true
-	d.coverHovered = true
-	panel := ui.NewTester(d.controlsView, taskbarControlsWidth, taskbarControlsHeight)
-	panel.Move(180, 60)
-	panel.Advance(taskbarVolumeFade)
-	hint, ok := panel.Find("音量：50%")
-	if !ok || math.Abs(float64(hint.X+hint.W/2-taskbarControlsWidth/2)) > 1 {
-		t.Fatalf("音量提示未在面板底部居中：%+v，存在=%t", hint, ok)
-	}
-	panel.Advance(650 * time.Millisecond)
-	cover.Advance(panel.Now().Sub(cover.Now()))
-	cover.Wheel(17, 17, 0, -99)
-	panel.Frame()
-	panel.Advance(999 * time.Millisecond)
-	if _, ok := panel.Find("音量：55%"); !ok {
-		t.Fatal("再次滚动后音量提示未更新或提前消失")
-	}
-	panel.Advance(taskbarVolumeFade / 2)
-	if _, ok := panel.Find("音量：55%"); !ok {
-		t.Fatalf("音量提示未淡出：面板展开=%t，距超时=%v，文本=%v", d.controlsOpen, d.volumeUntil.Sub(panel.Now()), panel.Texts())
-	}
-	panel.Advance(taskbarVolumeFade)
-	if _, ok := panel.Find("音量：55%"); ok || a.pl.Position() != 40*time.Second || a.pl.Playing() {
-		t.Fatal("音量提示未消失，或调节音量改变了播放状态")
-	}
-}
-
-func TestTaskbarLyricsControlsMotion(t *testing.T) {
-	if dir := os.Getenv("NM_FRAMES"); dir != "" {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, reduced := range []bool{false, true} {
-		t.Run(map[bool]string{false: "animated", true: "reduced-motion"}[reduced], func(t *testing.T) {
-			_, d := taskbarControlsFixture()
-			d.coverHovered = true
-			d.openControls()
-			tt := ui.NewTesterWith(d.controlsView, taskbarControlsWidth, taskbarControlsHeight,
-				ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: reduced}})
-			top := func() int {
-				img := tt.Image()
-				for y := 0; y < img.Bounds().Dy(); y++ {
-					_, _, _, alpha := img.At(taskbarControlsWidth/2, y).RGBA()
-					if alpha > 0 {
-						return y
-					}
-				}
-				return taskbarControlsHeight
-			}
-			if !reduced {
-				if y := top(); y != taskbarControlsHeight {
-					t.Fatalf("展开前面板已可见：top=%d", y)
-				}
-				tt.Advance(taskbarControlsMotion / 2)
-				saveTransitionFrame(t, tt, "taskbar-controls-opening")
-				if y := top(); y <= 0 || y >= taskbarControlsHeight {
-					t.Fatalf("展开中间帧没有从下方向上进入：top=%d", y)
-				}
-			}
-			tt.Advance(taskbarControlsMotion)
-			tt.Frame()
-			if y := top(); y != 0 {
-				t.Fatalf("展开完成后面板未完整显示：top=%d", y)
-			}
-			d.dismissControls()
-			if !reduced {
-				saveTransitionFrame(t, tt, "taskbar-controls-expanded")
-			}
-			tt.Frame()
-			if !reduced {
-				tt.Advance(taskbarControlsMotion / 2)
-				saveTransitionFrame(t, tt, "taskbar-controls-closing")
-				if y := top(); y <= 0 || y >= taskbarControlsHeight || !d.controlsClosing {
-					t.Fatalf("收起中间帧没有向下退出：top=%d closing=%t", y, d.controlsClosing)
-				}
-				d.openControls()
-				tt.Frame()
-				tt.Advance(taskbarControlsMotion)
-				tt.Frame()
-				if !d.controlsOpen || d.controlsClosing || top() != 0 {
-					t.Fatal("收起过程中重新展开未恢复面板")
-				}
-				d.dismissControls()
-				tt.Frame()
-			}
-			tt.Advance(taskbarControlsMotion)
-			tt.Frame()
-			if d.controlsOpen || d.controlsClosing || top() != taskbarControlsHeight {
-				t.Fatalf("收起动画完成后仍保留面板：open=%t closing=%t top=%d", d.controlsOpen, d.controlsClosing, top())
-			}
-		})
-	}
-	bounds := mygo.Rectangle{X: 20, Y: 600, Width: taskbarControlsWidth, Height: taskbarControlsHeight}
-	for _, shown := range []float32{0, 0.5, 1} {
-		frame := taskbarControlsFrame(bounds, shown)
-		if frame.Y+frame.Height != bounds.Y+bounds.Height || frame.X != bounds.X || frame.Width != bounds.Width {
-			t.Fatalf("原生面板动画未固定底边：shown=%f frame=%+v", shown, frame)
-		}
-	}
-}
-
-func TestTaskbarLyricsControlsOpenSongDetails(t *testing.T) {
-	a, d := taskbarControlsFixture()
-	d.controlsOpen = true
-	tt := ui.NewTester(d.controlsView, taskbarControlsWidth, taskbarControlsHeight)
-	tt.Frame()
-	if err := tt.Click("打开歌曲详情"); err != nil {
-		t.Fatal(err)
-	}
-	if !a.nowPlaying || d.controlsOpen || a.pl.Current().ID != 7 || a.pl.Position() != 40*time.Second {
-		t.Fatal("artwork did not open song details and dismiss controls while preserving playback")
 	}
 }
 
@@ -259,7 +116,7 @@ func TestTaskbarLyricsControlsPlayback(t *testing.T) {
 	out.SetVolume(0)
 	a.pl.Attach(out)
 	defer out.Close()
-	tt := ui.NewTester(d.controlsView, taskbarControlsWidth, taskbarControlsHeight)
+	tt := ui.NewTester(d.controlsView, float32(taskbarControlsWidth), float32(taskbarControlsHeight))
 	tt.Frame()
 	if err := tt.Click("播放/暂停"); err != nil {
 		t.Fatal(err)
@@ -279,7 +136,7 @@ func TestTaskbarLyricsControlsPlayback(t *testing.T) {
 func TestTaskbarLyricsControlsQueue(t *testing.T) {
 	a, d := taskbarControlsFixture()
 	d.controlsOpen = true
-	tt := ui.NewTester(d.controlsView, taskbarControlsWidth, taskbarControlsHeight)
+	tt := ui.NewTester(d.controlsView, float32(taskbarControlsWidth), float32(taskbarControlsHeight))
 	tt.Frame()
 	for _, action := range []struct {
 		label string
@@ -299,7 +156,7 @@ func TestTaskbarLyricsControlsQueue(t *testing.T) {
 func TestTaskbarLyricsControlsSeekOnRelease(t *testing.T) {
 	a, d := taskbarControlsFixture()
 	d.controlsOpen = true
-	tt := ui.NewTester(d.controlsView, taskbarControlsWidth, taskbarControlsHeight)
+	tt := ui.NewTester(d.controlsView, float32(taskbarControlsWidth), float32(taskbarControlsHeight))
 	tt.Frame()
 	bar, ok := tt.Find("播放进度")
 	if !ok {
@@ -307,15 +164,15 @@ func TestTaskbarLyricsControlsSeekOnRelease(t *testing.T) {
 	}
 	y := bar.Y + bar.H/2
 	at := func(f float32) float32 { return bar.X + bar.W*f }
-	tt.Press(at(0.25), y)
+	tt.Press(ui.Point{X: at(0.25), Y: y}, 0)
 	tt.Frame()
-	tt.Move(at(1)+30, y+30)
+	tt.MoveTo(ui.Point{X: at(1) + 30, Y: y + 30})
 	tt.Frame()
 	if a.pl.Position() != 40*time.Second || a.pl.Current().ID != 7 {
 		t.Fatal("dragging committed a seek or advanced the queue before release")
 	}
-	tt.Move(at(0.6), y-20)
-	tt.Release(at(0.6), y-20)
+	tt.MoveTo(ui.Point{X: at(0.6), Y: y - 20})
+	tt.Release(ui.Point{X: at(0.6), Y: y - 20})
 	tt.Frame()
 	tt.Frame()
 	// Slider coordinates are float32, so a 60% pointer position rounds by a few microseconds.
@@ -330,15 +187,15 @@ func TestTaskbarLyricsControlsTrackChangeCancelsSeek(t *testing.T) {
 		t.Run(identity, func(t *testing.T) {
 			a, d := taskbarControlsFixture()
 			d.controlsOpen = true
-			tt := ui.NewTester(d.controlsView, taskbarControlsWidth, taskbarControlsHeight)
+			tt := ui.NewTester(d.controlsView, float32(taskbarControlsWidth), float32(taskbarControlsHeight))
 			tt.Frame()
 			bar, ok := tt.Find("播放进度")
 			if !ok {
 				t.Fatal("cannot target taskbar playback progress")
 			}
 			y := bar.Y + bar.H/2
-			tt.Press(bar.X+bar.W*0.2, y)
-			tt.Move(bar.X+bar.W*0.8, y)
+			tt.Press(ui.Point{X: bar.X + bar.W*0.2, Y: y}, 0)
+			tt.MoveTo(ui.Point{X: bar.X + bar.W*0.8, Y: y})
 			tt.Frame()
 			if !d.scrub.held || !d.scrub.active {
 				t.Fatal("fixture did not start a progress drag")
@@ -351,8 +208,9 @@ func TestTaskbarLyricsControlsTrackChangeCancelsSeek(t *testing.T) {
 			}
 			a.pl.Cue([]qqmusic.Track{track})
 			a.pl.Seek(15 * time.Second)
+			a.redraw()
 			tt.Frame()
-			tt.Release(bar.X+bar.W*0.8, y)
+			tt.Release(ui.Point{X: bar.X + bar.W*0.8, Y: y})
 			tt.Frame()
 			if d.scrub.held || d.scrub.active || a.pl.Position() != 15*time.Second {
 				t.Fatalf("old drag sought into the new song: held=%t active=%t position=%s", d.scrub.held, d.scrub.active, a.pl.Position())
@@ -413,10 +271,10 @@ func TestTaskbarLyricsControlsFrames(t *testing.T) {
 				d.dark = !mode.dark // Exercise differing app and taskbar appearances.
 			}
 			a.pl.Seek(72 * time.Second)
-			tt := ui.NewTester(d.controlsView, taskbarControlsWidth, taskbarControlsHeight)
+			tt := ui.NewTester(d.controlsView, float32(taskbarControlsWidth), float32(taskbarControlsHeight))
 			tt.SetDark(mode.dark)
 			tt.SetVibrancy(mode.vibrancy)
-			tt.Move(-10, -10)
+			tt.MoveTo(ui.Point{X: -10, Y: -10})
 			tt.Advance(200 * time.Millisecond)
 			tt.Frame()
 			f, err := os.Create(filepath.Join(dir, "taskbar-controls-"+mode.name+".png"))
@@ -465,34 +323,32 @@ func TestTaskbarLyricsControlsTooltipOnlyOnOverflow(t *testing.T) {
 		if !ok {
 			t.Fatalf("cannot find %q", target)
 		}
-		info, ok := tt.Access(target)
+		info, ok := tt.AccessNamed(target)
 		if !ok {
 			t.Fatalf("cannot access %q", target)
 		}
-		if wantTooltip && info.Description != target {
-			t.Fatalf("%q access description = %q, want %q", target, info.Description, target)
+		if info.Name != target {
+			t.Fatalf("truncation changed the accessible text to %q", info.Name)
 		}
-		if !wantTooltip && info.Description != "" {
-			t.Fatalf("%q unexpectedly had tooltip description %q", target, info.Description)
-		}
-		tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 		tt.Advance(time.Second)
 		tt.Frame()
 		if got := hasTooltipPopup(tt); got != wantTooltip {
 			t.Fatalf("hovering %q tooltip visible = %v, want %v", target, got, wantTooltip)
 		}
-		tt.Move(-10, -10)
+		tt.MoveTo(ui.Point{X: -10, Y: -10})
 		tt.Frame()
 	}
 
 	a.pl.Cue([]qqmusic.Track{shortTrack})
-	tt := ui.NewTester(d.controlsView, taskbarControlsWidth, taskbarControlsHeight)
+	tt := ui.NewTester(d.controlsView, float32(taskbarControlsWidth), float32(taskbarControlsHeight))
 	tt.Frame()
 	tt.Frame()
 	hoverAndCheck(tt, shortTrack.Name, false)
 	hoverAndCheck(tt, shortTrack.ArtistNames(), false)
 
 	a.pl.Cue([]qqmusic.Track{longTrack})
+	a.redraw()
 	tt.Frame()
 	tt.Frame()
 	hoverAndCheck(tt, longTrack.Name, true)

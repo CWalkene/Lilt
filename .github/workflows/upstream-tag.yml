@@ -50,9 +50,9 @@ jobs:
       - name: Merge latest upstream tag and create fork tag
         id: sync
         env:
-          UPSTREAM_URL: https://github.com/Amamiya23/mygo-qyin.git
+          UPSTREAM_URL: https://github.com/Amamiya23/Lilt.git
           MY_PUBLIC_KEY: 4MYHRPaByPnU80lF0aCZ1vB7pROD6Fxsve7Ijj6wh84=
-          MY_UPDATE_REPO: CWalkene/mygo-qyin
+          MY_UPDATE_REPO: CWalkene/Lilt
         run: |
           set -euo pipefail
 

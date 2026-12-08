@@ -1,57 +1,132 @@
 package app
 
 import (
-	"fmt"
-
-	"github.com/egoist/mygo/ui"
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
 
 	"lilt/internal/player"
 )
 
-// startCacheMigration runs before boot restores playback, so no cached files are open.
-func (a *app) startCacheMigration() {
-	root := *a.settings.PendingCacheDir
-	chosen := a.settings
-	chosen.CacheDir = root
+type cacheMovePhase uint8
+
+const (
+	cacheMoveIdle cacheMovePhase = iota
+	cacheMovePreparing
+	cacheMoveCopying
+	cacheMoveDone
+)
+
+var (
+	cacheMoveDoneHold         = 1800 * time.Millisecond
+	cacheMoveReleaseTimeout   = 2 * time.Second
+)
+
+func (a *app) startPendingCacheMigration() {
+	if a.settings.PendingCacheDir != nil {
+		a.changeCacheDirectory(*a.settings.PendingCacheDir)
+	}
+}
+
+func sameCacheDirectory(a, b string) bool {
+	x, _ := filepath.Abs(a)
+	y, _ := filepath.Abs(b)
+	if x == y || runtime.GOOS == "windows" && strings.EqualFold(x, y) {
+		return true
+	}
+	xi, xe := os.Stat(x)
+	yi, ye := os.Stat(y)
+	return xe == nil && ye == nil && os.SameFile(xi, yi)
+}
+
+func (a *app) startCacheMove(root string, target *player.Cache) {
+	if a.cacheMoveTimer != nil {
+		a.cacheMoveTimer.Stop()
+		a.cacheMoveTimer = nil
+	}
+	a.cacheMoveEpoch++
+	epoch := a.cacheMoveEpoch
+	a.cacheMoveTarget, a.cacheMoveDone, a.cacheMoveTotal = target.Directory(), 0, 0
+	a.cacheDirError = ""
 	source := a.pl.Cache
-	go func() {
-		target, err := prepareSongCache(chosen)
-		cleanup := func() error { return nil }
-		if err == nil && source != nil {
-			var lastProgress int64
-			cleanup, err = source.CopyTo(target, func(done, total int64) {
-				if done != 0 && done != total && done-lastProgress < 16<<20 {
-					return
-				}
-				lastProgress = done
-				a.post(func() { a.cacheMoveDone, a.cacheMoveTotal = done, total })
-			})
+	if source == nil || sameCacheDirectory(source.Directory(), target.Directory()) {
+		if err := a.commitCacheDirectory(root, target); err != nil {
+			a.cacheMovePhase = cacheMoveIdle
+			a.cacheDirError = "无法保存缓存目录：" + err.Error()
+			return
 		}
+		a.finishCacheMove(epoch)
+		return
+	}
+	waitPlayback, resumePlayback := a.pl.SuspendForCacheMove()
+	a.cacheMoving, a.cacheMovePhase = true, cacheMovePreparing
+	go func() {
+		waitCtx, cancelWait := context.WithTimeout(context.Background(), cacheMoveReleaseTimeout)
+		waitPlayback(waitCtx)
+		cancelWait()
+
+		var last time.Time
+		move, err := source.MoveToContext(context.Background(), target, func(done, total int64) {
+			if done != 0 && done != total && time.Since(last) < 45*time.Millisecond {
+				return
+			}
+			last = time.Now()
+			a.post(func() {
+				if epoch == a.cacheMoveEpoch && a.cacheMoving {
+					a.cacheMovePhase, a.cacheMoveDone, a.cacheMoveTotal = cacheMoveCopying, done, total
+				}
+			})
+		})
 		a.post(func() {
-			if err == nil {
-				err = a.commitCacheDirectory(root, target)
+			if epoch != a.cacheMoveEpoch {
+				return
 			}
 			a.cacheMoving = false
 			if err != nil {
+				a.cacheMovePhase, a.cacheMoveTarget = cacheMoveIdle, ""
 				a.cacheDirError = "缓存迁移失败：" + err.Error()
 				a.toast = "缓存迁移失败，继续使用原目录"
-			} else {
-				// Only remove originals after the new location has been saved.
-				go func() {
-					if err := cleanup(); err != nil {
-						a.post(func() {
-							a.cacheDirError = "已切换目录，部分原缓存未能删除：" + err.Error()
-							a.toast = "已切换缓存目录，部分原缓存未能删除"
-						})
-					}
-				}()
+				resumePlayback()
+				return
 			}
-			a.boot()
+			if err = a.commitCacheDirectory(root, target); err != nil {
+				_ = move.Rollback()
+				a.cacheMovePhase, a.cacheMoveTarget = cacheMoveIdle, ""
+				a.cacheDirError = "无法保存缓存目录：" + err.Error()
+				resumePlayback()
+				return
+			}
+			a.finishCacheMove(epoch)
+			resumePlayback()
+			go func() {
+				if commitErr := move.Commit(); commitErr != nil {
+					a.post(func() {
+						a.cacheDirError = "已切换目录，部分原缓存未能删除：" + commitErr.Error()
+						a.toast = "已切换缓存目录，部分原缓存未能删除"
+					})
+				}
+			}()
 		})
 	}()
 }
 
-// commitCacheDirectory saves the completed migration before switching the player.
+func (a *app) finishCacheMove(epoch uint64) {
+	a.cacheMovePhase, a.cacheMoveDone = cacheMoveDone, a.cacheMoveTotal
+	a.cacheMoveTimer = time.AfterFunc(cacheMoveDoneHold, func() {
+		a.post(func() {
+			if epoch == a.cacheMoveEpoch {
+				a.cacheMovePhase = cacheMoveIdle
+				a.cacheMoveTarget = ""
+				a.cacheMoveTimer = nil
+			}
+		})
+	})
+}
+
+// commitCacheDirectory persists the new location before switching either cache user.
 func (a *app) commitCacheDirectory(root string, cache *player.Cache) error {
 	next := a.settings
 	next.CacheDir, next.PendingCacheDir = root, nil
@@ -65,23 +140,4 @@ func (a *app) commitCacheDirectory(root string, cache *player.Cache) error {
 	a.cacheDirError, a.cacheUsed = "", -1
 	a.applyCacheLimit()
 	return nil
-}
-
-func (a *app) cacheMigrationView(c *ui.Context) {
-	p := a.pal
-	c.Root().Background(p.bg)
-	ui.Column(c).Fill().Center().Padding(40).Children(func() {
-		ui.Column(c).Width(360).Gap(16).Children(func() {
-			ui.Text(c, "正在迁移缓存").FontSize(22).FontWeight(600)
-			progress := float32(0)
-			if a.cacheMoveTotal > 0 {
-				progress = float32(a.cacheMoveDone) / float32(a.cacheMoveTotal)
-			}
-			ui.Box(c).Height(6).Radius(3).Background(p.hairline).Children(func() {
-				ui.Box(c).Height(6).Radius(3).WidthPercent(progress * 100).Background(p.accent)
-			})
-			ui.Text(c, fmt.Sprintf("%s / %s", megabytes(a.cacheMoveDone), megabytes(a.cacheMoveTotal))).FontSize(13).TextColor(p.muted)
-		})
-	})
-	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(topBar(c)).DragWindow()
 }

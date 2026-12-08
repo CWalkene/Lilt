@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"lilt/internal/qqmusic"
 )
@@ -13,124 +14,202 @@ type taskbarControlsTrack struct {
 	mid string
 }
 
+const taskbarVolumeFade = 150 * time.Millisecond
+
 // controlsView is a small player above the taskbar cover, independent of the main window.
-func (d *taskbarLyrics) controlsView(c *ui.Context) {
-	theme := *c.Theme()
-	white := d.a.settings.TaskbarLyricsMaterial == taskbarMaterialWhite
-	material := !white && c.Vibrancy()
-	// The material follows app appearance, which can differ from the taskbar.
-	if white {
-		theme.Dark = false
-	} else if !material {
-		theme.Dark = d.dark
+func (d *taskbarLyrics) controlsView() {
+	c := ui.Current()
+	ui.Shortcut(0, ui.KeyEscape, d.dismissControls)
+	themeDark := ui.NewMemo(func() bool {
+		d.observeView()
+		switch {
+		case d.a.settings.TaskbarLyricsMaterial == taskbarMaterialWhite:
+			return false
+		case c.Vibrancy().Get():
+			return c.Theme().Dark
+		default:
+			return d.dark
+		}
+	})
+	background := func() s.Color {
+		d.observeView()
+		if d.a.settings.TaskbarLyricsMaterial != taskbarMaterialWhite && c.Vibrancy().Get() {
+			return s.Transparent
+		}
+		return radixGray(themeDark.Get(), 2)
 	}
-	c.SetTheme(&theme)
-	dark := theme.Dark
-	background, text := radixGray(dark, 2), radixGray(dark, 12)
-	muted := radixGray(dark, 11)
-	if material {
-		background = ui.Transparent
+	c.Root().Style(s.Background(s.Transparent), s.Overflow(s.Clip))
+
+	shown := ui.NewAnimated(b2f(!d.controlsEntering), ui.Animation{Duration: taskbarControlsMotion, Ease: ui.EaseOut})
+	type motionState struct {
+		open, closing, ready bool
 	}
-	c.Root().Background(ui.Transparent).Clip()
-	c.OnShortcut(0, ui.KeyEscape, d.dismissControls)
-	tr := d.a.pl.Current()
-	if (!d.controlsOpen && !d.controlsClosing) || tr == nil {
-		return
+	ui.Watch(func() motionState {
+		d.observeView()
+		return motionState{d.controlsOpen, d.controlsClosing, d.controls == nil || d.controlsBounds.Height > 0}
+	}, func(st, _ motionState) {
+		target := b2f(st.open && st.ready)
+		motion := ui.Animation{Duration: taskbarControlsMotion, Ease: ui.EaseOut}
+		if st.closing {
+			motion.Ease = ui.EaseIn
+		}
+		shown.Animate(target, motion)
+	})
+	ui.Effect(func() {
+		d.observeView()
+		d.syncControlsMotion(shown.Get())
+	})
+
+	type controlsLayout struct {
+		track taskbarControlsTrack
+		open  bool
+		dark  bool
 	}
-	shown := d.animateControls(c)
-	identity := taskbarControlsTrack{id: tr.ID, mid: tr.MID}
-	previous := ui.Local(c.Root(), "taskbar-controls-track", func() taskbarControlsTrack { return identity })
-	if *previous != identity {
+	ui.DynamicOn(func() controlsLayout {
+		d.observeView()
+		tr := d.a.pl.Current()
+		if (!d.controlsOpen && !d.controlsClosing) || tr == nil {
+			return controlsLayout{}
+		}
+		return controlsLayout{taskbarControlsTrack{tr.ID, tr.MID}, true, themeDark.Get()}
+	}, func(layout controlsLayout) {
+		if !layout.open {
+			return
+		}
+		// A new track or a newly opened player starts with no held scrub.
 		d.scrub = scrubState{}
-		*previous = identity
-	}
+		d.controlsBody(c, layout.dark, background, shown)
+	})
+}
+
+func (d *taskbarLyrics) controlsBody(c *ui.Context, dark bool, background func() s.Color, shown *ui.Animated) {
 	a, pl := d.a, d.a.pl
+	theme := *c.Theme()
+	theme.Dark = dark
 	p := paletteFor(&theme)
-	a.tickTimes(c)
-	panel := ui.Column(c.Key(identity)).Absolute().Top(0).Left(0).Right(0).Height(taskbarControlsHeight).
-		Padding(12).Gap(8).TextColor(text).Background(background).Disabled(!d.controlsOpen)
+	text, muted := radixGray(dark, 12), radixGray(dark, 11)
+	position := a.playbackPosition()
+	playing := func() bool { d.observeView(); return pl.Playing() }
+	panel := ui.Column().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(taskbarControlsHeight),
+		s.Padding(12), s.Gap(8), s.TextColor(text), s.Background(background)).
+		Disabled(func() bool { d.observeView(); return !d.controlsOpen }).
+		OnHover(func(in bool) { d.setControlsHovered(c, in) })
 	if d.controls == nil {
-		panel.Translate(0, float32(taskbarControlsHeight)*(1-shown))
+		panel.Style(s.Y(func() float32 { return float32(taskbarControlsHeight) * (1 - shown.Get()) }))
 	}
 	panel.Children(func() {
-		ui.Row(c).Height(64).Gap(12).AlignItems(ui.Center).Children(func() {
-			cover := ui.ButtonBase(c.Key("artwork")).Size(64, 64).Shrink(0).Radius(7).Background(radixGray(dark, 4)).Center().
-				Label("打开歌曲详情").Cursor(ui.CursorPointer).OnClick(d.openSongDetails)
-			bmp := bitmap(a.art.get(qqmusic.Sized(tr.Album.PicURL, 120), artCover))
+		ui.Row().Style(s.Height(64), s.Gap(12), s.Align(s.Center)).Children(func() {
+			cover := ui.ButtonBase().Key("artwork").Style(s.Width(64), s.Height(64), s.NoShrink(true), s.Radius(7),
+				s.Background(radixGray(dark, 4)), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+				Label("打开歌曲详情").OnClick(d.openSongDetails)
 			cover.Children(func() {
-				if bmp != nil {
-					ui.Image(c, bmp).Size(64, 64).Fit(ui.Cover).Radius(7)
-				} else {
-					ui.Icon(c, iconNote).Size(24, 24).TextColor(muted)
-				}
+				art := ui.NewMemo(func() *ui.Bitmap {
+					d.observeView()
+					a.artRevision()
+					tr := pl.Current()
+					if tr == nil {
+						return nil
+					}
+					return bitmap(a.art.get(qqmusic.Sized(tr.Album.PicURL, 120), artCover))
+				})
+				ui.Show(func() bool { return art.Get() != nil }, func() {
+					ui.Image(func() ui.ImageSource { return art.Get() }).Fit(ui.Cover).Style(s.Width(64), s.Height(64), s.Radius(7))
+				}, func() {
+					ui.Icon(iconNote).Style(s.Width(24), s.Height(24), s.TextColor(muted))
+				})
 			})
-			info := ui.Column(c).Bind(&d.controlsInfo).Grow(1).MinWidth(0).Gap(4)
-			avail := d.controlsInfo.Bounds(c).W
-			if avail <= 0 {
-				avail = taskbarControlsWidth - 220
-			}
-			info.Children(func() {
-				title := ui.Text(c, tr.Name).FontSize(14).FontWeight(600).LineHeight(1.15).SingleLine()
-				if singleLineOverflows(c, tr.Name, 14, 600, avail) {
-					title.Tooltip(tr.Name)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+				title := func() string {
+					d.observeView()
+					if tr := pl.Current(); tr != nil {
+						return tr.Name
+					}
+					return ""
 				}
-				artist := tr.ArtistNames()
-				sub := ui.Text(c, artist).FontSize(13).LineHeight(1.15).TextColor(muted).SingleLine()
-				if singleLineOverflows(c, artist, 13, 0, avail) {
-					sub.Tooltip(artist)
+				artist := func() string {
+					d.observeView()
+					if tr := pl.Current(); tr != nil {
+						return tr.ArtistNames()
+					}
+					return ""
 				}
+				ui.Text(title).Style(s.FontSize(14), s.FontWeight(600), s.LineHeight(1.15), s.SingleLine(true)).TooltipTruncated()
+				ui.Text(artist).Style(s.FontSize(13), s.LineHeight(1.15), s.TextColor(muted), s.SingleLine(true)).TooltipTruncated()
 			})
-			ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				iconButton(c.Key("previous"), iconPrev, 18, text, "上一首", playerSurface).Size(28, 28).Shrink(0).
-					OnClick(func() { pl.Prev(); a.redraw() })
-				playButton(c.Key("play"), pl.Playing(), 20, text, playerSurface).Size(36, 36).Shrink(0).
-					OnClick(func() { pl.TogglePlay(); a.redraw() })
-				iconButton(c.Key("next"), iconNext, 18, text, "下一首", playerSurface).Size(28, 28).Shrink(0).
-					OnClick(func() { pl.Next(); a.redraw() })
+			ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+				iconButton(iconPrev, 18, text, "上一首", playerSurface).Style(s.Width(28), s.Height(28), s.NoShrink(true)).
+					OnClick(func() { pl.Prev(); d.refreshView(); a.redraw() })
+				ui.Show(playing, func() {
+					playButton(true, 20, text, playerSurface).Style(s.Width(36), s.Height(36), s.NoShrink(true)).
+						OnClick(func() { pl.TogglePlay(); d.refreshView(); a.redraw() })
+				}, func() {
+					playButton(false, 20, text, playerSurface).Style(s.Width(36), s.Height(36), s.NoShrink(true)).
+						OnClick(func() { pl.TogglePlay(); d.refreshView(); a.redraw() })
+				})
+				iconButton(iconNext, 18, text, "下一首", playerSurface).Style(s.Width(28), s.Height(28), s.NoShrink(true)).
+					OnClick(func() { pl.Next(); d.refreshView(); a.redraw() })
 			})
 		})
-		ui.Column(c).Gap(0).Children(func() {
-			a.scrubber(c.Key("progress"), &d.scrub, radixGray(dark, 8), p.text.Alpha(0.75), 14, p.accent).FillWidth()
-			position := pl.Position()
-			if d.scrub.active || d.scrub.held {
-				position = secs(d.scrub.v)
-			}
-			ui.Row(c).Height(14).Justify(ui.SpaceBetween).TextColor(muted).Children(func() {
-				ui.Text(c, clock(position)).FontSize(11.5).FontFeatures("tnum").TextColor(muted)
-				ui.Text(c, clock(pl.Duration())).FontSize(11.5).FontFeatures("tnum").TextColor(muted)
+		ui.Column().Style(s.Gap(0)).Children(func() {
+			a.scrubber(&d.scrub, radixGray(dark, 8), p.text.Alpha(0.75), 14, p.accent).Style(s.Width(s.Fill))
+			ui.Row().Style(s.Height(14), s.Justify(s.SpaceBetween), s.TextColor(muted)).Children(func() {
+				ui.Text(func() string {
+					current := position.Get()
+					d.observeView()
+					if d.scrub.active || d.scrub.held {
+						current = secs(d.scrub.v)
+					}
+					return clock(current)
+				}).Style(s.FontSize(11.5), s.FontFeatures("tnum"))
+				ui.Text(func() string {
+					d.observeView()
+					return clock(pl.Duration())
+				}).Style(s.FontSize(11.5), s.FontFeatures("tnum"))
 				d.controlsVolumeFeedback(c, muted)
 			})
 		})
 	})
-	d.hoverControls(c, panel.Hovered(), true)
 }
 
-const taskbarVolumeFade = 150 * time.Millisecond
-
-func (d *taskbarLyrics) controlsVolumeFeedback(c *ui.Context, color ui.Color) {
-	root := c.Root()
-	initialized := ui.Local(root, "volume-feedback-initialized", func() bool { return false })
-	if !*initialized {
-		root.Jump("volume-feedback", 0)
-		*initialized = true
+func (d *taskbarLyrics) controlsVolumeFeedback(c *ui.Context, color s.Color) {
+	visible := ui.NewSignal(d.volumeUntil.After(c.Now()))
+	var cancel func()
+	stopTimer := func() {
+		if cancel != nil {
+			cancel()
+			cancel = nil
+		}
 	}
-	wait := d.volumeUntil.Sub(c.Now())
-	if wait > 0 {
-		c.After(wait)
+	syncUntil := func(until time.Time) {
+		stopTimer()
+		wait := until.Sub(c.Now())
+		visible.Set(wait > 0)
+		if wait > 0 {
+			cancel = c.After(wait, func() {
+				cancel = nil
+				visible.Set(d.volumeUntil.After(c.Now()))
+			})
+		}
 	}
-	opacity := root.AnimateTo("volume-feedback", b2f(wait > 0), ui.Animation{Duration: taskbarVolumeFade, Ease: ui.EaseOut, NonMotion: true})
-	if opacity > 0 {
-		ui.Box(c.Key("volume-feedback")).Absolute().Fill().Center().Children(func() {
-			ui.Text(c, fmt.Sprintf("音量：%.0f%%", d.a.volume*100)).
-				FontSize(11.5).FontFeatures("tnum").TextColor(color).Opacity(opacity)
-		})
+	if d.volumeUntil.After(c.Now()) {
+		syncUntil(d.volumeUntil)
 	}
-}
-
-func singleLineOverflows(c *ui.Context, text string, size float32, weight int, avail float32) bool {
-	if text == "" || avail <= 0 {
-		return false
-	}
-	w, _ := c.MeasureText(0, ui.Span{Text: text, Font: c.Theme().Font, Size: size, Weight: weight})
-	return w > avail+0.5
+	ui.Watch(func() time.Time {
+		d.observeView()
+		return d.volumeUntil
+	}, func(until, _ time.Time) {
+		syncUntil(until)
+	})
+	ui.OnCleanup(stopTimer)
+	opacity := ui.AnimateTo(func() float32 { return b2f(visible.Get()) }, ui.Animation{Duration: taskbarVolumeFade, Ease: ui.EaseOut, NonMotion: true})
+	ui.Box().Key("volume-feedback").
+		Hidden(func() bool { return opacity.Get() <= 0 && !visible.Get() }).
+		Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).
+		PassThrough(true).Children(func() {
+		ui.Text(func() string {
+			d.observeView()
+			d.a.viewRevision()
+			return fmt.Sprintf("音量：%.0f%%", d.a.volume*100)
+		}).Style(s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(color), ui.LiveOpacity(opacity))
+	})
 }

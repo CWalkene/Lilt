@@ -82,7 +82,8 @@ jobs:
           ' CHANGELOG.md \
             | sed '/./,$!d' \
             | sed \
-                "s|https://github.com/Amamiya23/mygo-qyin/releases/download/|https://github.com/${RELEASE_REPO}/releases/download/|g" \
+                -e "s|https://github.com/Amamiya23/Lilt/releases/download/|https://github.com/${RELEASE_REPO}/releases/download/|g" \
+                -e "s|https://github.com/Amamiya23/mygo-qyin/releases/download/|https://github.com/${RELEASE_REPO}/releases/download/|g" \
             > "$RUNNER_TEMP/notes.md"
 
           if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then

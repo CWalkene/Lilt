@@ -25,6 +25,7 @@ func TestNowPlayingClosesAsOneLayer(t *testing.T) {
 	tt := ui.NewTester(a.view, 1200, 800)
 	tt.SetDark(false)
 	a.nowPlaying = true
+	a.refreshView()
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
@@ -32,7 +33,7 @@ func TestNowPlayingClosesAsOneLayer(t *testing.T) {
 		t.Fatal("now playing did not open")
 	}
 	// Mid-way out, it still covers the page and the sidebar alike.
-	tt.Move(600, 400)
+	tt.MoveTo(ui.Point{X: 600, Y: 400})
 	tt.Advance(250 * time.Millisecond)
 	if err := tt.Click("收起播放页"); err != nil {
 		t.Fatal(err)
@@ -41,8 +42,7 @@ func TestNowPlayingClosesAsOneLayer(t *testing.T) {
 		t.Fatal("the collapse control did not dismiss Now Playing")
 	}
 	tt.Frame()
-	tt.Advance(60 * time.Millisecond)
-	tt.Frame()
+	tt.Advance(12 * time.Millisecond)
 	img := tt.Image()
 	sx, sy := img.Bounds().Dx(), img.Bounds().Dy()
 	dark := func(x, y float32) bool {
@@ -83,6 +83,48 @@ func TestQueueStaysAsATrackIsPlayed(t *testing.T) {
 		if !tt.HasText(s) {
 			t.Errorf("missing %q in %q", s, tt.Texts())
 		}
+	}
+}
+
+// Reaching the bottom asks for the next page, and the results join the comments already loaded.
+func TestNowPlayingCommentPagination(t *testing.T) {
+	a := newTestApp()
+	tr := qqmusic.Track{ID: 7}
+	posted := make(chan func(), 2)
+	a.postFn = func(fn func()) { posted <- fn }
+	old := threadComments
+	t.Cleanup(func() { threadComments = old })
+	threadComments = func(_ string, offset, _ int) (*qqmusic.Comments, error) {
+		if offset != 0 {
+			return &qqmusic.Comments{Latest: []qqmusic.Comment{{ID: 31, Content: "下一页的评论"}}, Total: 31}, nil
+		}
+		first := make([]qqmusic.Comment, 30)
+		for i := range first {
+			first[i] = qqmusic.Comment{ID: int64(i + 1), Content: fmt.Sprintf("第 %d 条评论", i+1)}
+		}
+		return &qqmusic.Comments{Latest: first, Total: 31, More: true}, nil
+	}
+	apply := func() {
+		t.Helper()
+		select {
+		case done := <-posted:
+			done()
+		case <-time.After(2 * time.Second):
+			t.Fatal("评论分页请求未完成")
+		}
+	}
+	tt := ui.NewTester(func() { a.commentsPane(&tr) }, 640, 420)
+	apply()
+	tt.Frame()
+	if a.comments.loading || len(a.comments.latest) != 30 || !tt.HasText("第 1 条评论") {
+		t.Fatal("the first page did not appear before scrolling")
+	}
+	tt.Scroll(ui.Point{X: 300, Y: 200}, 0, 10000)
+	tt.Frame()
+	apply()
+	tt.Frame()
+	if len(a.comments.latest) != 31 || a.comments.more || !tt.HasText("下一页的评论") {
+		t.Fatal("the next page did not append to the current comments")
 	}
 }
 
@@ -265,12 +307,26 @@ func TestNowPlayingFrames(t *testing.T) {
 		{name: "stage-play-hover", w: 1200, h: 800, pane: paneStage, hover: "播放/暂停"},
 		{name: "wall", w: 1200, h: 800, pane: paneWall},
 		{name: "wall-play-hover", w: 1200, h: 800, pane: paneWall, hover: "播放/暂停"},
+		{name: "queue", w: 1200, h: 800, pane: paneQueue},
+		{name: "queue-dark", w: 1200, h: 800, pane: paneQueue, dark: true},
 	} {
 		t.Run(scene.name, func(t *testing.T) {
 			a := newTestApp()
 			a.settings = defaultSettings()
 			tr := qqmusic.Track{ID: 1, Name: "宝船", Artists: []qqmusic.Artist{{Name: "DOUDOU"}}, Album: qqmusic.Album{PicURL: "layout-cover"}, Duration: 200000}
-			a.pl.Cue([]qqmusic.Track{tr})
+			tracks := []qqmusic.Track{tr}
+			if scene.pane == paneQueue {
+				for idx, name := range []string{"春日影", "迷星叫", "碧天伴走", "影色舞"} {
+					tracks = append(tracks, qqmusic.Track{
+						ID:       int64(idx + 2),
+						Name:     name,
+						Artists:  []qqmusic.Artist{{Name: "MyGO!!!!!"}},
+						Album:    qqmusic.Album{PicURL: "layout-cover"},
+						Duration: 200000,
+					})
+				}
+			}
+			a.pl.Cue(tracks)
 			a.pl.SetLyrics(nil)
 			a.volume = 0.72
 			a.pl.SetVolume(a.volume)
@@ -286,10 +342,10 @@ func TestNowPlayingFrames(t *testing.T) {
 			for _, size := range []int{96, 120, 240, 600} {
 				a.art.art[qqmusic.Sized(tr.Album.PicURL, size)] = art
 			}
-			tt := ui.NewTester(a.view, scene.w, scene.h)
+			tt := ui.NewTester(a.view, float32(scene.w), float32(scene.h))
 			tt.SetDark(scene.dark)
 			tt.Frame()
-			tt.Move(float32(scene.w)/2, float32(scene.h)/2)
+			tt.MoveTo(ui.Point{X: float32(scene.w) / 2, Y: float32(scene.h) / 2})
 			tt.Advance(time.Second)
 			tt.Frame()
 			if scene.hover != "" {
@@ -297,9 +353,9 @@ func TestNowPlayingFrames(t *testing.T) {
 				if !ok {
 					t.Fatalf("no %s control", scene.hover)
 				}
-				tt.Move(b.X+b.W/2, b.Y+b.H/2)
+				tt.MoveTo(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 				if scene.pressed {
-					tt.Press(b.X+b.W/2, b.Y+b.H/2)
+					tt.Press(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}, 0)
 				}
 				tt.Advance(200 * time.Millisecond)
 				tt.Frame()
@@ -373,13 +429,12 @@ func pullTransition(t *testing.T, dy float32, steps int, rest time.Duration) (*a
 		t.Fatal("Now Playing did not show its cover")
 	}
 	x, y := float32(450), float32(300)
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	for i := 1; i <= steps; i++ {
-		tt.Advance(16 * time.Millisecond)
-		tt.Move(x, y+dy*float32(i)/float32(steps))
+		tt.MoveTo(ui.Point{X: x, Y: y + dy*float32(i)/float32(steps)})
 	}
 	tt.Advance(rest)
-	tt.Release(x, y+dy)
+	tt.Release(ui.Point{X: x, Y: y + dy})
 	tt.Advance(time.Second)
 	return a, tt, cover
 }
@@ -518,7 +573,7 @@ func TestNowPlayingTransitionFrames(t *testing.T) {
 			a.pl.Cue([]qqmusic.Track{tr})
 			a.pl.SetLyrics(nil)
 			a.npPane = scene.pane
-			tt := ui.NewTester(a.view, scene.w, scene.h)
+			tt := ui.NewTester(a.view, float32(scene.w), float32(scene.h))
 			if err := tt.Click("打开正在播放"); err != nil {
 				t.Fatal(err)
 			}
@@ -638,5 +693,64 @@ func TestSpaceAfterOpeningNowPlaying(t *testing.T) {
 	tt.Frame()
 	if !a.pl.Playing() {
 		t.Error("Space did not play again")
+	}
+}
+
+// Now Playing places its single-row header controls clear of platform window
+// buttons across lyrics and stage panes.
+func TestNowPlayingHeaderLayoutWithTitleBar(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.pl.Cue([]qqmusic.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.SetLyrics(nil)
+	a.comments = commentState{track: 7, loaded: true, total: 15000}
+	a.nowPlaying, a.npPane = true, paneLyrics
+
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.SetTitleBar(ui.TitleBar{Height: 46, Right: 138})
+	tt.MoveTo(ui.Point{X: 600, Y: 400})
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	collapse, ok := tt.Find("收起播放页")
+	if !ok {
+		t.Fatal("missing collapse button")
+	}
+	lyricsTab, ok := tt.Find("歌词")
+	if !ok {
+		t.Fatal("missing 歌词 tab")
+	}
+	commentsTab, ok := tt.Find("评论 1.5万")
+	if !ok {
+		t.Fatal("missing comments tab")
+	}
+	sizeBtn, ok := tt.Find("歌词字号")
+	if !ok {
+		t.Fatal("missing 歌词字号 button")
+	}
+	if collapse.X+collapse.W > lyricsTab.X {
+		t.Fatalf("collapse button %+v overlaps tabs starting at %+v", collapse, lyricsTab)
+	}
+	if sizeBtn.X <= commentsTab.X+commentsTab.W {
+		t.Fatalf("Aa button %+v is not to the right of comments tab %+v", sizeBtn, commentsTab)
+	}
+	if sizeBtn.X+sizeBtn.W > 1200-138 {
+		t.Fatalf("Aa button %+v overlaps Windows caption buttons", sizeBtn)
+	}
+
+	a.choosePane(paneStage)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	stageBtn, ok := tt.Find("律动效果")
+	if !ok {
+		t.Fatal("missing 律动效果 button")
+	}
+	if stageBtn.X <= commentsTab.X+commentsTab.W {
+		t.Fatalf("stage button %+v is not to the right of comments tab %+v", stageBtn, commentsTab)
+	}
+	if stageBtn.X+stageBtn.W > 1200-138 {
+		t.Fatalf("stage button %+v overlaps Windows caption buttons", stageBtn)
 	}
 }

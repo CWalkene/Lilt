@@ -2,10 +2,15 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"lilt/internal/qqmusic"
@@ -81,7 +86,13 @@ func TestAddSegmentOnce(t *testing.T) {
 // the app and the model installed or not.
 func captionsTestApp(t *testing.T, installed bool) *app {
 	oldAvail, oldInstalled := captionsAvailable, modelInstalled
-	t.Cleanup(func() { captionsAvailable, modelInstalled = oldAvail, oldInstalled })
+	mygo.App.SetPath(mygo.PathUserData, t.TempDir())
+	mygo.App.SetPath(mygo.PathCache, t.TempDir())
+	t.Cleanup(func() {
+		captionsAvailable, modelInstalled = oldAvail, oldInstalled
+		mygo.App.SetPath(mygo.PathUserData, "")
+		mygo.App.SetPath(mygo.PathCache, "")
+	})
 	captionsAvailable = func() bool { return true }
 	modelInstalled = func(string) bool { return installed }
 	a := newTestApp()
@@ -173,6 +184,7 @@ func TestCaptionsOnTheirWay(t *testing.T) {
 	} {
 		a.captions = c.state
 		a.captions.model = modelState{checked: true, installed: true}
+		a.refreshView()
 		tt.Frame()
 		tt.Frame()
 		if !tt.HasText("正在识别…") || tt.HasText("上一期") || tt.HasText("这期节目没有识别到语音") || tt.HasText("字幕生成失败") {
@@ -181,8 +193,62 @@ func TestCaptionsOnTheirWay(t *testing.T) {
 	}
 	// Written down whole, with nothing said, there is no speech.
 	a.captions = captionState{program: 42, tr: &transcript{Spans: []span{{0, 600 * sec}}}, model: modelState{checked: true, installed: true}}
+	a.refreshView()
 	tt.Frame()
 	if !tt.HasText("这期节目没有识别到语音") {
 		t.Errorf("written down whole: %q", tt.Texts())
+	}
+}
+
+func TestTranscriptWriteSkipsStaleVersion(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := transcriptPath
+	t.Cleanup(func() { transcriptPath = oldPath })
+	transcriptPath = func(program int64) (string, error) {
+		return filepath.Join(dir, strconv.FormatInt(program, 10)+".json"), nil
+	}
+
+	a := newTestApp()
+	a.captions.program = 42
+	a.captions.tr = &transcript{
+		Model:    speech.ModelName,
+		Segments: []speech.Segment{{Start: 0, End: 10 * sec, Text: "旧进度"}},
+		Spans:    []span{{0, 10 * sec}},
+	}
+	staleWrite := a.transcriptWrite()
+	if staleWrite == nil {
+		t.Fatal("staleWrite is nil")
+	}
+
+	a.captions.tr = &transcript{
+		Model: speech.ModelName,
+		Segments: []speech.Segment{
+			{Start: 0, End: 10 * sec, Text: "旧进度"},
+			{Start: 10 * sec, End: 60 * sec, Text: "新进度"},
+		},
+		Spans: []span{{0, 60 * sec}},
+	}
+	freshWrite := a.transcriptWrite()
+	if freshWrite == nil {
+		t.Fatal("freshWrite is nil")
+	}
+
+	freshWrite()
+	staleWrite()
+
+	path, err := transcriptPath(42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got transcript
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Segments) != 2 || got.Segments[1].Text != "新进度" {
+		t.Fatalf("stale write overwrote newer transcript: %+v", got)
 	}
 }

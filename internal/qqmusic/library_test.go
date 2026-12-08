@@ -620,3 +620,33 @@ func TestUserMembershipExpiryAuthentication(t *testing.T) {
 		})
 	}
 }
+
+// Liked songs finish or resume at the actual offset even if a speculative page fails first.
+func TestLikedIDsIgnoresSpeculativePageError(t *testing.T) {
+	testSpeculativePlaylistError(t, func() ([]int64, error) { return LikedIDs(10001) })
+}
+
+// Liked songs return a required page's error and cancel requests for later pages.
+func TestLikedIDsReturnsRequiredPageError(t *testing.T) {
+	testRequiredPlaylistPageError(t, func() ([]int64, error) { return LikedIDs(10001) })
+}
+
+// Liked songs report an incomplete list when the final known offset still requires more items.
+func TestLikedIDsRejectsIncompletePrefetch(t *testing.T) {
+	fakeLibraryRPC(t, func(method string, param map[string]json.RawMessage) any {
+		var begin int
+		_ = json.Unmarshal(param["song_begin"], &begin)
+		switch begin {
+		case 0:
+			return map[string]any{"total_song_num": 200, "songlist": playlistTestSongs(0, 100), "hasmore": 1}
+		case 100:
+			// Overlaps one ID with page 0 so len(ids) stays 199 < 200 while hasmore=1.
+			return map[string]any{"total_song_num": 200, "songlist": playlistTestSongs(99, 100), "hasmore": 1}
+		default:
+			return map[string]any{"total_song_num": 200, "songlist": []any{}, "hasmore": 1}
+		}
+	})
+	if _, err := LikedIDs(10001); err == nil {
+		t.Fatal("expected error when prefetched pages still leave liked list incomplete")
+	}
+}

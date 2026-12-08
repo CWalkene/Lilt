@@ -2,7 +2,7 @@
   "name": "Lilt",
   "identifier": "dev.amamiya.qqmusic",
   "slug": "lilt",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "out": "build",
   "resources": [
     "LICENSE",
@@ -11,7 +11,7 @@
   ],
   "updates": {
     "publicKey": "4MYHRPaByPnU80lF0aCZ1vB7pROD6Fxsve7Ijj6wh84=",
-    "github": "CWalkene/mygo-qyin"
+    "github": "CWalkene/Lilt"
   },
   "macos": {
     "icon": "icon/AppIcon.icns",

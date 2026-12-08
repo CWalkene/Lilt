@@ -119,62 +119,94 @@ func (d *taskbarLyrics) destroyCoverWindow() {
 	}
 }
 
-func (d *taskbarLyrics) hoverControls(c *ui.Context, hovered, panel bool) {
-	entered := hovered && !d.coverHovered && !panel
-	if panel {
-		d.controlsHovered = hovered
-	} else {
-		d.coverHovered = hovered
-		if entered {
-			d.coverEntered = c.Now()
-		} else if !hovered {
-			d.coverEntered = time.Time{}
-		}
-		if d.controlsOpen {
-			d.coverEntered = time.Time{}
-		}
+func (d *taskbarLyrics) cancelHoverTimers() {
+	if d.hoverOpenCancel != nil {
+		d.hoverOpenCancel()
+		d.hoverOpenCancel = nil
 	}
-	if !panel && hovered && !d.coverEntered.IsZero() && !d.controlsOpen {
-		if wait := taskbarControlsHover - c.Now().Sub(d.coverEntered); wait > 0 {
-			c.After(wait)
-		} else {
+	if d.hoverCloseCancel != nil {
+		d.hoverCloseCancel()
+		d.hoverCloseCancel = nil
+	}
+}
+
+func (d *taskbarLyrics) setCoverHovered(c *ui.Context, hovered bool) {
+	entered := hovered && !d.coverHovered
+	d.coverHovered = hovered
+	if entered && !d.controlsOpen {
+		d.coverEntered = c.Now()
+		if d.hoverOpenCancel != nil {
+			d.hoverOpenCancel()
+		}
+		d.hoverOpenCancel = c.After(taskbarControlsHover, func() {
+			d.hoverOpenCancel = nil
+			if !d.coverHovered || d.controlsOpen {
+				return
+			}
 			d.coverEntered = time.Time{}
 			if w := d.coverWin; w != nil {
 				w.Update(func() {
-					if d.coverWin == w && d.coverHovered && d.coverEntered.IsZero() {
+					if d.coverWin == w && d.coverHovered && !d.controlsOpen {
 						d.openControls()
 					}
 				})
 			} else {
 				d.openControls()
 			}
+		})
+	} else if !hovered || d.controlsOpen {
+		d.coverEntered = time.Time{}
+		if d.hoverOpenCancel != nil {
+			d.hoverOpenCancel()
+			d.hoverOpenCancel = nil
 		}
 	}
+	d.syncControlsHoverClose(c)
+}
+
+func (d *taskbarLyrics) setControlsHovered(c *ui.Context, hovered bool) {
+	d.controlsHovered = hovered
+	d.syncControlsHoverClose(c)
+}
+
+func (d *taskbarLyrics) syncControlsHoverClose(c *ui.Context) {
 	if !d.controlsOpen {
+		d.controlsLeft = time.Time{}
+		if d.hoverCloseCancel != nil {
+			d.hoverCloseCancel()
+			d.hoverCloseCancel = nil
+		}
 		return
 	}
 	if d.coverHovered || d.controlsHovered || d.scrub.held {
 		d.controlsLeft = time.Time{}
+		if d.hoverCloseCancel != nil {
+			d.hoverCloseCancel()
+			d.hoverCloseCancel = nil
+		}
 		return
 	}
-	if d.controlsLeft.IsZero() {
-		d.controlsLeft = c.Now()
+	if d.hoverCloseCancel != nil {
+		return
 	}
+	left := c.Now()
+	d.controlsLeft = left
 	// 留出跨越封面与面板间隙的时间，拖动进度条时保持展开。
-	if wait := 300*time.Millisecond - c.Now().Sub(d.controlsLeft); wait > 0 {
-		c.After(wait)
-		return
-	}
-	if w := d.controls; w != nil {
-		left := d.controlsLeft
-		w.Update(func() {
-			if d.controls == w && d.controlsLeft == left && !d.coverHovered && !d.controlsHovered && !d.scrub.held {
-				d.dismissControls()
-			}
-		})
-	} else {
-		d.dismissControls()
-	}
+	d.hoverCloseCancel = c.After(300*time.Millisecond, func() {
+		d.hoverCloseCancel = nil
+		if !d.controlsOpen || d.coverHovered || d.controlsHovered || d.scrub.held {
+			return
+		}
+		if w := d.controls; w != nil {
+			w.Update(func() {
+				if d.controls == w && d.controlsLeft == left && !d.coverHovered && !d.controlsHovered && !d.scrub.held {
+					d.dismissControls()
+				}
+			})
+		} else {
+			d.dismissControls()
+		}
+	})
 }
 
 func (d *taskbarLyrics) openControls() {
@@ -188,17 +220,20 @@ func (d *taskbarLyrics) openControls() {
 	d.controlsOpen = true
 	if d.controlsClosing {
 		d.controlsClosing = false
+		d.refreshView()
 		d.a.redraw()
 		return
 	}
 	d.controlsEntering = true
 	if d.controls != nil {
 		d.showControls()
+		d.refreshView()
 		d.a.redraw()
 		return
 	}
 	// The same actions work in Tester without creating native windows.
 	if d.coverWin == nil {
+		d.refreshView()
 		d.a.redraw()
 		return
 	}
@@ -251,6 +286,7 @@ func (d *taskbarLyrics) showControls() {
 }
 
 func (d *taskbarLyrics) closeControls() {
+	d.cancelHoverTimers()
 	open := d.controlsOpen || d.controlsClosing
 	w := d.controls
 	d.controls, d.controlsOpen, d.scrub = nil, false, scrubState{}
@@ -263,11 +299,13 @@ func (d *taskbarLyrics) closeControls() {
 		w.Destroy()
 	}
 	if open {
+		d.refreshView()
 		d.a.redraw()
 	}
 }
 
 func (d *taskbarLyrics) hideControls() {
+	d.cancelHoverTimers()
 	d.controlsOpen, d.controlsClosing, d.controlsEntering = false, false, false
 	d.controlsHovered, d.controlsLeft, d.scrub = false, time.Time{}, scrubState{}
 	// 面板保留到歌词窗口关闭，避免与播放中的歌词帧交错释放合成表面。
@@ -277,6 +315,7 @@ func (d *taskbarLyrics) hideControls() {
 	if d.visible && d.ready {
 		d.present()
 	}
+	d.refreshView()
 	d.a.redraw()
 }
 
@@ -284,8 +323,13 @@ func (d *taskbarLyrics) dismissControls() {
 	if !d.controlsOpen {
 		return
 	}
+	if d.hoverCloseCancel != nil {
+		d.hoverCloseCancel()
+		d.hoverCloseCancel = nil
+	}
 	d.controlsOpen, d.controlsClosing, d.scrub = false, true, scrubState{}
 	d.controlsHovered, d.controlsLeft = false, time.Time{}
+	d.refreshView()
 	d.a.redraw()
 }
 
@@ -296,22 +340,7 @@ func taskbarControlsFrame(bounds mygo.Rectangle, shown float32) mygo.Rectangle {
 	return bounds
 }
 
-func (d *taskbarLyrics) animateControls(c *ui.Context) float32 {
-	root := c.Root()
-	initialized := ui.Local(root, "controls-motion-initialized", func() bool { return false })
-	if !*initialized {
-		root.Jump("controls-reveal", b2f(!d.controlsEntering))
-		*initialized = true
-	}
-	target := b2f(d.controlsOpen)
-	if d.controls != nil && d.controlsBounds.Height == 0 {
-		target = 0
-	}
-	motion := ui.Animation{Duration: taskbarControlsMotion, Ease: ui.EaseOut}
-	if d.controlsClosing {
-		motion.Ease = ui.EaseIn
-	}
-	shown := root.AnimateTo("controls-reveal", target, motion)
+func (d *taskbarLyrics) syncControlsMotion(shown float32) {
 	if shown == 1 {
 		d.controlsEntering = false
 	}
@@ -324,7 +353,7 @@ func (d *taskbarLyrics) animateControls(c *ui.Context) float32 {
 					}
 				})
 			}
-			return shown
+			return
 		}
 		frame := taskbarControlsFrame(d.controlsBounds, shown)
 		if frame != d.controlsFrame || shown == 0 && d.controlsClosing {
@@ -344,7 +373,6 @@ func (d *taskbarLyrics) animateControls(c *ui.Context) float32 {
 	} else if shown == 0 && d.controlsClosing {
 		d.hideControls()
 	}
-	return shown
 }
 
 func (d *taskbarLyrics) openSongDetails() {

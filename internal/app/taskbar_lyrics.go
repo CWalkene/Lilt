@@ -27,7 +27,8 @@ type taskbarLyrics struct {
 	coverEntered      time.Time
 	controlsHovered   bool
 	controlsLeft      time.Time
-	controlsInfo      ui.Handle
+	hoverOpenCancel   func()
+	hoverCloseCancel  func()
 	coverReady        bool
 	coverMainFocused  bool
 	coverFocusSet     bool
@@ -38,11 +39,14 @@ type taskbarLyrics struct {
 	placement         taskbarLyricsPlacement
 	parent            uintptr
 	revision          uint64
+	viewRevision      externalLyricsRevision
 	ready             bool
 	visible           bool
 	dark              bool
 	lastError         string
 }
+
+func (d *taskbarLyrics) refreshView() { d.viewRevision.refresh() }
 
 func supportsTaskbarLyrics() bool { return runtime.GOOS == "windows" }
 
@@ -167,7 +171,7 @@ func (d *taskbarLyrics) present() {
 	}
 	d.lastError = ""
 	d.visible = true
-	d.win.Invalidate()
+	d.refreshView()
 	if !d.win.IsVisible() {
 		d.win.ShowInactive()
 	}
@@ -186,6 +190,7 @@ func (d *taskbarLyrics) hide() {
 	d.coverHovered = false
 	d.coverEntered = time.Time{}
 	d.closeControls()
+	d.refreshView()
 	if d.coverWin != nil && !d.coverWin.IsDestroyed() {
 		d.coverWin.Hide()
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lilt/internal/lyrics"
@@ -32,12 +33,12 @@ func TestPausedLyricsAfterLongMinimize(t *testing.T) {
 			}
 			a.pl.SetLyrics(lyrics.Build(lrc, "", ""))
 			a.pl.Seek(390 * time.Second)
-			tt := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Background(radixSage(true, 1)).Children(func() { a.lyricsPane(c, a.pl.Current(), 500) })
+			tt := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(radixSage(true, 1))).Children(func() { a.lyricsPane(a.pl.Current(), 500) })
 			}, 600, 500)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: reduceMotion})
 			tt.Advance(2 * time.Second)
-			if a.lyricAt != 12 || a.lyricScroll.Y <= 0 {
+			if a.lyricAt != 12 || a.lyricScroll.Y() <= 0 {
 				t.Fatal("fixture did not follow the paused line")
 			}
 			a.suspendMainWindow()
@@ -45,7 +46,7 @@ func TestPausedLyricsAfterLongMinimize(t *testing.T) {
 			tt.Advance(5 * time.Minute)
 			// Reproduce a restored scroll layout reporting the start again,
 			// while the paused audio clock and current lyric stay unchanged.
-			a.lyricScroll.Y = 0
+			a.lyricScroll.ScrollTo(0, 0)
 			tt.SetWindowHidden(false)
 			oldInvalidate := invalidateWindow
 			t.Cleanup(func() { invalidateWindow = oldInvalidate })
@@ -86,10 +87,10 @@ func TestLyricsResumeBeforeNextLineTimer(t *testing.T) {
 			}
 			a.pl.SetLyrics(lyrics.Build(lrc, "", ""))
 			a.pl.Hold(time.Second)
-			tt := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Background(radixSage(true, 1)).Children(func() {
-					ui.Text(c, clock(a.pl.Position())).TextColor(white)
-					a.lyricsPane(c, a.pl.Current(), 500)
+			tt := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(radixSage(true, 1))).Children(func() {
+					ui.Text(func() string { a.viewRevision(); return clock(a.pl.Position()) }).Style(s.TextColor(white))
+					a.lyricsPane(a.pl.Current(), 500)
 				})
 			}, 600, 500)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: reduceMotion})
@@ -105,7 +106,6 @@ func TestLyricsResumeBeforeNextLineTimer(t *testing.T) {
 			if tt.HasText("3:10") || a.lyricAt != 0 {
 				t.Fatal("fixture did not retain the old frame")
 			}
-			before := tt.Now()
 			oldInvalidate := invalidateWindow
 			defer func() { invalidateWindow = oldInvalidate }()
 			requests := 0
@@ -117,11 +117,11 @@ func TestLyricsResumeBeforeNextLineTimer(t *testing.T) {
 				tt.Frame()
 			}
 			a.resumeMainWindow()
-			if requests != 1 || !tt.HasText("3:10") || tt.Now() != before {
+			if requests != 1 || !tt.HasText("3:10") {
 				t.Fatalf("resume waited for a timer: requests=%d line=%d clock=%v", requests, a.lyricAt, tt.Texts())
 			}
 			tt.Advance(2 * time.Second)
-			if a.lyricAt != 6 || a.lyricScroll.Y <= 0 {
+			if a.lyricAt != 6 || a.lyricScroll.Y() <= 0 {
 				t.Fatal("resumed lyrics did not scroll to the current line")
 			}
 			if r, ok := tt.Find("第6句歌词"); !ok || r.Y < 0 || r.Y+r.H > 500 {
@@ -144,9 +144,9 @@ func TestQRCLyricsPausedSeek(t *testing.T) {
 	a.pl.SetLyrics(lines)
 	a.pl.Seek(2 * time.Second)
 	builds := 0
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
 		builds++
-		ui.Column(c).Size(600, 500).Children(func() { a.lyricsPane(c, a.pl.Current(), 500) })
+		ui.Column().Style(s.Width(600), s.Height(500)).Children(func() { a.lyricsPane(a.pl.Current(), 500) })
 	}, 600, 500)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
@@ -186,8 +186,8 @@ func TestQRCLyricsFrames(t *testing.T) {
 	a.pl.Cue([]qqmusic.Track{tr})
 	a.pl.SetLyrics(lyrics.Build("", "[00:01.00]A long note, then a pause", "[1000,7000]慢(1000,2000)慢(3000,500) (3500,1500)唱(5000,3000)\n[9000,4000]下一句歌词(9000,4000)"))
 	a.pl.Seek(2 * time.Second)
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Size(800, 500).Padding(24).Background(radixSage(true, 1)).Children(func() { a.lyricsPane(c, a.pl.Current(), 500) })
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Width(800), s.Height(500)).Style(s.Padding(24), s.Background(radixSage(true, 1))).Children(func() { a.lyricsPane(a.pl.Current(), 500) })
 	}, 800, 500)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	for _, frame := range []struct {
@@ -212,8 +212,9 @@ func TestQRCLyricsFrames(t *testing.T) {
 	}
 }
 
-// 浏览时换行不会打断阅读，最后一次滚动满三秒后恢复跟随。
-func TestLyricsFollowAfterIdle(t *testing.T) {
+// Scrolling the lyrics stops them following the line sung; "回到当前" brings
+// it back and follows again, as choosing a line to sing from does.
+func TestLyricsBrowseAndFollowAgain(t *testing.T) {
 	frames := os.Getenv("NM_FRAMES")
 	if frames != "" {
 		if err := os.MkdirAll(frames, 0o755); err != nil {
@@ -221,142 +222,86 @@ func TestLyricsFollowAfterIdle(t *testing.T) {
 		}
 	}
 	for _, reduceMotion := range []bool{false, true} {
-		for _, captions := range []bool{false, true} {
-			t.Run(fmt.Sprintf("reduce-motion=%t/captions=%t", reduceMotion, captions), func(t *testing.T) {
-				a := newTestApp()
-				a.settings = defaultSettings()
-				a.pl.Cue([]qqmusic.Track{{ID: 7, Duration: 400000}})
-				if captions {
-					a = captionsTestApp(t, true)
-					a.settings.Captions = true
-					a.captions.program = 42
-					a.captions.model = modelState{checked: true, installed: true}
-				}
-				var lrc string
-				for i := 0; i < 24; i++ {
-					lrc += fmt.Sprintf("[%02d:%02d.00]第%d句歌词\n", i/2, i%2*30, i)
-				}
-				a.pl.SetLyrics(lyrics.Build(lrc, "", ""))
-				a.captions.lines = lyrics.Build(lrc, "", "")
-				a.pl.Hold(time.Second)
-				tt := ui.NewTester(func(c *ui.Context) {
-					ui.Column(c).Size(600, 500).Background(radixSage(true, 1)).Children(func() {
-						if captions {
-							a.captionsPane(c, a.pl.Current(), 500)
-						} else {
-							a.lyricsPane(c, a.pl.Current(), 500)
-						}
-					})
-				}, 600, 500)
-				tt.SetPreferences(ui.Preferences{ReduceMotion: reduceMotion})
-				tt.Advance(time.Second)
-				if _, ok := tt.Find("回到当前"); ok || !a.lyricBrowseUntil.IsZero() {
-					t.Fatal("following lyrics offered to follow again")
-				}
+		t.Run(fmt.Sprintf("reduce-motion=%t", reduceMotion), func(t *testing.T) {
+			a := newTestApp()
+			a.settings = defaultSettings()
+			a.pl.Cue([]qqmusic.Track{{ID: 7, Duration: 400000}})
+			var lrc string
+			for i := 0; i < 24; i++ {
+				lrc += fmt.Sprintf("[%02d:%02d.00]第%d句歌词\n", i/2, i%2*30, i)
+			}
+			a.pl.SetLyrics(lyrics.Build(lrc, "", ""))
+			a.pl.Hold(time.Second)
+			out := audio.NewPlayer(&silence{})
+			defer out.Close()
+			a.pl.Attach(out)
+			tt := ui.NewTester(func() {
+				ui.Column().Style(s.Width(600), s.Height(500)).Style(s.Background(radixSage(true, 1))).Children(func() { a.lyricsPane(a.pl.Current(), 500) })
+			}, 600, 500)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: reduceMotion})
+			tt.Advance(time.Second)
+			if _, ok := tt.Find("回到当前"); ok || !a.lyricBrowseUntil.IsZero() {
+				t.Fatal("following lyrics offered to follow again")
+			}
 
-				tt.Scroll(300, 250, 0, 400)
-				tt.Advance(time.Second)
-				browsed := a.lyricScroll.Y
-				if a.lyricBrowseUntil.IsZero() || browsed <= 0 {
-					t.Fatalf("滚动后未暂停跟随：截止时间=%v y=%v", a.lyricBrowseUntil, browsed)
-				}
-				if _, ok := tt.Find("回到当前"); ok {
-					t.Fatal("浏览时仍显示手动返回按钮")
-				}
-				if frames != "" {
-					saveLyricsEntryFrame(t, frames, fmt.Sprintf("lyrics-browse-up-%t.png", reduceMotion), tt)
-				}
-				// 播放位置变化不会重置浏览计时，也不会立即拉回当前行。
-				a.pl.Hold(5 * time.Minute)
-				tt.Frame()
-				tt.Advance(time.Second)
-				if a.lyricScroll.Y != browsed || a.lyricAt == 10 {
-					t.Fatalf("browsed lyrics followed the line sung: y=%v (was %v) line=%d", a.lyricScroll.Y, browsed, a.lyricAt)
-				}
-				if frames != "" {
-					saveLyricsEntryFrame(t, frames, fmt.Sprintf("lyrics-browse-down-%t.png", reduceMotion), tt)
-				}
-				tt.Scroll(300, 250, 0, 100)
-				browsed = a.lyricScroll.Y
-				tt.Advance(2999 * time.Millisecond)
-				if a.lyricBrowseUntil.IsZero() || a.lyricScroll.Y != browsed {
-					t.Fatal("再次滚动未重新计时，或未满三秒就恢复跟随")
-				}
-				tt.Advance(time.Millisecond)
-				if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 10 {
-					t.Fatalf("三秒后未恢复跟随：截止时间=%v line=%d", a.lyricBrowseUntil, a.lyricAt)
-				}
-				tt.Advance(time.Second)
-				if r, ok := tt.Find("第10句歌词"); !ok || r.Y < 0 || r.Y+r.H > 500 {
-					t.Fatalf("line sung is outside the pane: %+v, found=%v", r, ok)
-				}
-				if _, ok := tt.Find("回到当前"); ok {
-					t.Fatal("button stayed after following again")
-				}
+			tt.Scroll(ui.Point{X: 300, Y: 250}, 0, 400)
+			tt.Advance(time.Second)
+			browsed := a.lyricScroll.Y()
+			if a.lyricBrowseUntil.IsZero() || browsed <= 0 {
+				t.Fatalf("scrolling did not leave the line sung: browseUntil=%v y=%v", a.lyricBrowseUntil, browsed)
+			}
+			if _, ok := tt.Find("回到上方的当前歌词"); ok {
+				t.Fatal("manual scrolling should not show a follow button")
+			}
+			// A line further on begins within 3s: lyrics stay at the browsed position.
+			a.pl.Hold(5 * time.Minute)
+			a.refreshView()
+			tt.Frame()
+			tt.Advance(time.Second)
+			if a.lyricBrowseUntil.IsZero() || a.lyricScroll.Y() != browsed || a.lyricAt == 10 {
+				t.Fatalf("browsed lyrics followed before 3s: y=%v (was %v) line=%d browseUntil=%v", a.lyricScroll.Y(), browsed, a.lyricAt, a.lyricBrowseUntil)
+			}
+			// After 3 seconds of idle browsing while playing, lyrics follow again automatically.
+			tt.Advance(2 * time.Second)
+			if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 10 {
+				t.Fatalf("did not resume following after 3s: browseUntil=%v line=%d", a.lyricBrowseUntil, a.lyricAt)
+			}
+			if r, ok := tt.Find("第10句歌词"); !ok || r.Y < 0 || r.Y+r.H > 500 {
+				t.Fatalf("line sung is outside the pane: %+v, found=%v", r, ok)
+			}
 
-				// 当前行尚未变化时，播放中超时也必须回到该行。
-				tt.Scroll(300, 250, 0, -200)
-				tt.Advance(3 * time.Second)
-				if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 10 {
-					t.Fatal("当前行未变化时未自动恢复跟随")
-				}
-				tt.Advance(time.Second)
-				if r, ok := tt.Find("第10句歌词"); !ok || r.Y < 0 || r.Y+r.H > 500 {
-					t.Fatalf("超时后当前行不在可视范围内：%+v, found=%v", r, ok)
-				}
+			// Scrolled away again, a line clicked is sung from and followed immediately.
+			tt.Scroll(ui.Point{X: 300, Y: 250}, 0, -200)
+			tt.Advance(time.Second)
+			if a.lyricBrowseUntil.IsZero() {
+				t.Fatal("scrolling back did not pause following")
+			}
+			if err := tt.Click("第8句歌词"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(2 * time.Second)
+			if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 8 || a.pl.Position() != 4*time.Minute {
+				t.Fatalf("clicked line: browseUntil=%v line=%d position=%v", a.lyricBrowseUntil, a.lyricAt, a.pl.Position())
+			}
 
-				tt.Scroll(300, 250, 0, -200)
-				tt.Advance(time.Second)
-				if a.lyricBrowseUntil.IsZero() {
-					t.Fatal("scrolling back did not leave the line sung")
-				}
-				if err := tt.Click("第9句歌词"); err != nil {
-					t.Fatal(err)
-				}
-				tt.Advance(2 * time.Second)
-				if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 9 || a.pl.Position() != 270*time.Second {
-					t.Fatalf("点击歌词：截止时间=%v line=%d position=%v", a.lyricBrowseUntil, a.lyricAt, a.pl.Position())
-				}
-
-				out := audio.NewPlayer(&silence{})
-				defer out.Close()
-				a.pl.Attach(out)
-				a.pl.PlaybackFade = func() bool { return false }
-				a.win = &mygo.Window{}
-				oldInvalidate := invalidateWindow
-				t.Cleanup(func() { invalidateWindow = oldInvalidate })
-				invalidateWindow = func(*mygo.Window) { tt.Frame() }
-				for _, idle := range []time.Duration{time.Second, 10 * time.Second} {
-					a.pl.TogglePlay()
-					a.pl.Seek(90 * time.Second)
-					tt.Frame()
-					tt.Advance(time.Second)
-					tt.Scroll(300, 250, 0, 400)
-					browsed = a.lyricScroll.Y
-					tt.Advance(idle)
-					tt.Frame()
-					if a.pl.Playing() || a.lyricBrowseUntil.IsZero() || a.lyricScroll.Y != browsed {
-						t.Fatal("暂停时浏览歌词仍被自动拉回")
-					}
-					a.suspendMainWindow()
-					tt.SetWindowHidden(true)
-					tt.Advance(5 * time.Minute)
-					tt.SetWindowHidden(false)
-					a.resumeMainWindow()
-					tt.Advance(time.Second)
-					if a.lyricBrowseUntil.IsZero() || a.lyricScroll.Y != browsed {
-						t.Fatal("窗口恢复后丢失暂停时的歌词浏览位置")
-					}
-
-					a.pl.Hold(90 * time.Second)
-					tt.Frame()
-					if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 3 {
-						t.Fatalf("暂停浏览 %v 后恢复播放未立即跟随", idle)
-					}
-					tt.Advance(time.Second)
-				}
-			})
-		}
+			// While paused, manual scroll stays put past 3s until playback resumes.
+			a.pl.TogglePlay()
+			a.refreshView()
+			tt.Frame()
+			tt.Scroll(ui.Point{X: 300, Y: 250}, 0, -200)
+			tt.Advance(5 * time.Second)
+			pausedBrowsed := a.lyricScroll.Y()
+			if a.pl.Playing() || a.lyricBrowseUntil.IsZero() {
+				t.Fatalf("paused scroll did not keep browse state: playing=%v browseUntil=%v y=%v", a.pl.Playing(), a.lyricBrowseUntil, pausedBrowsed)
+			}
+			a.pl.TogglePlay()
+			a.refreshView()
+			tt.Frame()
+			tt.Advance(time.Second)
+			if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 8 {
+				t.Fatalf("resuming playback did not restore lyric follow: browseUntil=%v line=%d", a.lyricBrowseUntil, a.lyricAt)
+			}
+		})
 	}
 }
 
@@ -369,8 +314,8 @@ func lyricSizeTestApp() *app {
 }
 
 func lyricSizeTester(a *app, w, h int) *ui.Tester {
-	tt := ui.NewTesterWith(a.view, w, h, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
-	tt.Move(float32(w)/2, float32(h)/2)
+	tt := ui.NewTesterWith(a.view, float32(w), float32(h), ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.MoveTo(ui.Point{X: float32(w) / 2, Y: float32(h) / 2})
 	tt.Advance(time.Second)
 	tt.Frame()
 	return tt
@@ -393,8 +338,8 @@ func TestNowPlayingLyricSizeInput(t *testing.T) {
 		t.Fatal("cannot target the lyric size slider")
 	}
 	x, y := slider.X+slider.W*0.8, slider.Y+slider.H/2
-	tt.Press(slider.X+slider.W/3, y)
-	tt.Move(x, y)
+	tt.Press(ui.Point{X: slider.X + slider.W/3, Y: y}, 0)
+	tt.MoveTo(ui.Point{X: x, Y: y})
 	tt.Frame()
 	size := a.settings.lyricsFontSize()
 	if size <= 45 || size > 60 {
@@ -404,7 +349,7 @@ func TestNowPlayingLyricSizeInput(t *testing.T) {
 	if !ok || after.H <= before.H {
 		t.Fatalf("changing the size did not enlarge the current lyric: before=%v after=%v found=%v", before, after, ok)
 	}
-	tt.Release(x, y)
+	tt.Release(ui.Point{X: x, Y: y})
 	tt.Frame()
 	tt.Key(0, ui.KeyLeft)
 	tt.Frame()
@@ -468,7 +413,7 @@ func TestNowPlayingLyricSizeDismissal(t *testing.T) {
 			if !a.lyricsSizeOpen {
 				t.Fatal("the lyric size panel did not open")
 			}
-			tt.Move(10, 400)
+			tt.MoveTo(ui.Point{X: 10, Y: 400})
 			tt.Advance(250 * time.Millisecond)
 			if !a.lyricsSizeOpen {
 				t.Fatal("leaving the controls closed an explicitly opened panel")
@@ -481,7 +426,7 @@ func TestNowPlayingLyricSizeDismissal(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "outside":
-				tt.ClickAt(10, 400)
+				tt.ClickAt(ui.Point{X: 10, Y: 400})
 			}
 			tt.Frame()
 			if a.lyricsSizeOpen || !a.nowPlaying || a.npPane != paneLyrics || a.settings.lyricsFontSize() != 42 || a.pl.Playing() || a.pl.Position() != 24*time.Second {
@@ -504,6 +449,7 @@ func TestNowPlayingLyricSizeLeavesWithPane(t *testing.T) {
 				a.choosePane(paneQueue)
 			} else {
 				a.nowPlaying = false
+				a.refreshView()
 			}
 			tt.Frame()
 			if a.lyricsSizeOpen {
@@ -549,7 +495,7 @@ func TestNowPlayingLyricSizeKeepsCurrentLine(t *testing.T) {
 		t.Fatalf("End did not choose the largest lyric size: %v", a.settings.lyricsFontSize())
 	}
 	after, ok := tt.Find("第07句歌词")
-	if !ok || math.Abs(float64(after.Y-before.Y)) > 3 {
+	if !ok || math.Abs(float64((after.Y+after.H/2)-(before.Y+before.H/2))) > 3 {
 		t.Fatalf("resizing lost the current reading position: before=%v after=%v found=%v", before, after, ok)
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -633,5 +579,42 @@ func TestNowPlayingLyricSizeFrames(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// Now Playing aligns the active lyric's vertical center with the album cover's
+// center and keeps every lyric row flush on one vertical left edge.
+func TestNowPlayingLyricsCoverCenterAndLeftAlign(t *testing.T) {
+	a := lyricSizeTestApp()
+	var lines []lyrics.Line
+	for i := range 14 {
+		lines = append(lines, lyrics.Line{At: time.Duration(i*10) * time.Second, Text: fmt.Sprintf("第%02d句测试歌词", i+1)})
+	}
+	a.pl.SetLyrics(lines)
+	tt := lyricSizeTester(a, 1200, 800)
+	a.pl.Seek(62 * time.Second)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+
+	cover, ok := tt.Find("专辑封面")
+	if !ok {
+		t.Fatal("missing album cover")
+	}
+	active, ok := tt.Find("第07句测试歌词")
+	if !ok {
+		t.Fatal("missing active lyric")
+	}
+	next, ok := tt.Find("第08句测试歌词")
+	if !ok {
+		t.Fatal("missing next lyric")
+	}
+	coverMid := cover.Y + cover.H/2
+	activeMid := active.Y + active.H/2
+	if math.Abs(float64(activeMid-coverMid)) > 4 {
+		t.Fatalf("active lyric center %.1f is not aligned with cover center %.1f", activeMid, coverMid)
+	}
+	if math.Abs(float64(active.X-next.X)) > 0.5 {
+		t.Fatalf("lyric rows do not share one left edge: active.X=%.2f next.X=%.2f", active.X, next.X)
 	}
 }

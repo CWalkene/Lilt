@@ -1,6 +1,10 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 const (
 	lyricsFontSizeDefault = 30
@@ -17,78 +21,103 @@ func (s settings) lyricsFontSize() float64 {
 
 // lyricsSizeButton keeps reading preferences beside the lyrics, with the song
 // itself as the preview and no separate confirmation step.
-func (a *app) lyricsSizeButton(c *ui.Context) {
-	b := ui.ButtonBase(c.Key("lyrics-size-button")).Bind(&a.lyricsSizeTrigger).
-		Size(36, npTabsHeight).Shrink(0).Center().Radius(999).Label("歌词字号").Tooltip("歌词字号")
-	mediaFeedback(b, radixWhite(8))
-	if a.lyricsSizeOpen {
-		b.Background(radixWhite(3)).TextColor(radixPaper)
-	}
-	b.Children(func() { ui.Text(c, "Aa").FontSize(15).FontWeight(600) })
-	if b.Clicked() {
-		a.lyricsSizeOpen = !a.lyricsSizeOpen
-	}
-	panel := ui.PopoverBase(c.Key("lyrics-size-popover"), b, &a.lyricsSizeOpen, func(panel ui.Element) {
-		panel.AttachTo(b, ui.AnchorBottomEnd, ui.AnchorTopEnd).Margin(8, 0, 0, 0).
-			Width(240).Padding(16).Gap(12).Radius(12).Background(radixSage(true, 2)).
-			Border(0.5, radixSage(true, 6)).Shadow(0, 8, 24, -4, radixBlack(6)).TextColor(radixSage(true, 12))
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "歌词字号").FontSize(13).FontWeight(600).Grow(1)
-			ui.Textf(c, "%.0f", a.settings.lyricsFontSize()).FontSize(13).FontFeatures("tnum").TextColor(radixSage(true, 11))
-		})
-		a.lyricsSizeSlider(c)
-		reset := ui.ButtonBase(c.Key("reset")).Padding(5, 8).Margin(0, -8, -5, 0).
-			AlignSelf(ui.Start).Radius(6).Label("恢复默认字号")
-		mediaFeedback(reset, radixSage(true, 11))
-		reset.Children(func() { ui.Text(c, "恢复默认").FontSize(12) })
-		if reset.Clicked() {
-			a.settings.LyricsFontSize = lyricsFontSizeDefault
+func (a *app) lyricsSizeButton() {
+	open := ui.NewSignal(a.lyricsSizeOpen)
+	ui.Watch(func() bool {
+		a.viewRevision()
+		return a.nowPlaying && a.lyricsSizeOpen
+	}, func(show, _ bool) { open.Set(show) })
+	ui.Watch(open.Get, func(now, _ bool) {
+		a.lyricsSizeOpen = now
+		if !now && a.lyricsSizeDirty {
 			a.lyricsSizeChanged(true)
 		}
+		a.refreshView()
 	})
-	if !a.lyricsSizeOpen && a.lyricsSizeDirty {
-		a.lyricsSizeDirty = false
-		a.settings.save()
-	}
-	if panel.Dismissed() && !panel.PressedOutside() {
-		a.lyricsSizeTrigger.Focus(c)
-	}
+	ui.OnCleanup(func() {
+		if a.lyricsSizeDirty {
+			a.lyricsSizeDirty = false
+			a.settings.save()
+		}
+	})
+	b := ui.ButtonBase().Key("lyrics-size-button").Ref(&a.lyricsSizeTrigger).
+		Style(style.Padding(0, 9)).Label("歌词字号").Tooltip("歌词字号")
+	npToolButton(b, open.Get)
+	b.Children(func() { ui.Text("Aa").Style(style.FontSize(13), style.FontWeight(600), style.LetterSpacing(-0.2)) })
+	b.OnClick(func() { open.Set(!open.Peek()) })
+	ui.PopoverBase(b, open, func(panel ui.Element) {
+		value := ui.NewSignal(a.settings.lyricsFontSize())
+		panel.Key("lyrics-size-popover").Style(style.Enter(style.Y(-6), style.Scale(0.96), style.Opacity(0)), npPopoverMotion())
+		ui.Column().Style(style.Width(252), style.Padding(16, 16, 12, 16), style.Gap(12), npGlassSurfaceAttrs(),
+			style.Exit(style.Y(-4), style.Scale(0.97), style.Opacity(0)), npPopoverMotion()).
+			Material(glass.Blur{Radius: 28}).Children(func() {
+			ui.Row().Style(style.Align(style.Center)).Children(func() {
+				ui.Text("歌词字号").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(white.Alpha(0.92)), style.Grow(1))
+				ui.Textf("%.0f", value).Style(style.FontSize(11.5), style.FontWeight(600), style.FontFeatures("tnum"),
+					style.TextColor(white.Alpha(0.78)), style.Background(white.Alpha(0.09)), style.Padding(2, 8), style.Radius(999))
+			})
+			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Text("A").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(white.Alpha(0.42)))
+				a.lyricsSizeSlider(value)
+				ui.Text("A").Style(style.FontSize(16), style.FontWeight(600), style.TextColor(white.Alpha(0.76)))
+			})
+			ui.Box().Style(style.Height(0.5), style.Background(white.Alpha(0.08)))
+			reset := ui.ButtonBase().Key("reset").Style(style.Padding(5, 9), style.Margin(0, 0, 0, -9),
+				style.AlignSelf(style.Start), style.Radius(8)).FocusRing(false).Label("恢复默认字号")
+			buttonFeedback(reset, white.Alpha(0.68), white, white.Alpha(0.09), white.Alpha(0.15), 0.96, false)
+			reset.Children(func() { ui.Text("恢复默认").Style(style.FontSize(12), style.FontWeight(500)) })
+			reset.OnClick(func() {
+				value.Set(lyricsFontSizeDefault)
+				a.settings.LyricsFontSize = lyricsFontSizeDefault
+				a.lyricsSizeChanged(true)
+			})
+		})
+	}, ui.Placement{Side: ui.SideBottom, Align: style.End, Offset: 10})
 }
 
-func (a *app) lyricsSizeSlider(c *ui.Context) {
-	a.settings.LyricsFontSize = a.settings.lyricsFontSize()
-	const knob, track = float32(16), float32(4)
-	s := ui.SliderBase(c.Key("size"), &a.settings.LyricsFontSize, lyricsFontSizeMin, lyricsFontSizeMax).
-		Height(28).PaddingX(knob / 2).Step(1).AutoFocus().Label("调整歌词字号").Cursor(ui.CursorPointer)
-	if s.Changed() {
-		a.lyricsSizeChanged(!s.Pressed())
-	} else if !s.Pressed() && a.lyricsSizeDirty {
-		a.lyricsSizeDirty = false
-		a.settings.save()
-	}
-	value := float32((a.settings.LyricsFontSize - lyricsFontSizeMin) / (lyricsFontSizeMax - lyricsFontSizeMin))
-	fill := radixGreen(true, 9)
-	if s.Hovered() || s.Pressed() {
-		fill = radixGreen(true, 10)
-	}
+func (a *app) lyricsSizeSlider(value *ui.Signal[float64]) {
+	const knob, track = float32(15), float32(4)
+	s := ui.SliderBase(value, lyricsFontSizeMin, lyricsFontSizeMax, ui.SliderOptions{Step: 1}).Key("size").
+		Style(style.Grow(1), style.Height(28), style.Padding(0, knob/2), style.Cursor(style.CursorPointer)).FocusRing(false).AutoFocus().Label("调整歌词字号")
+	pressed, hover := ui.NewSignal(false), ui.NewSignal(false)
+	s.OnHover(hover.Set).OnPress(func(down bool) {
+		pressed.Set(down)
+		if !down && a.lyricsSizeDirty {
+			a.lyricsSizeChanged(true)
+		}
+	}).OnChange(func() {
+		a.settings.LyricsFontSize = value.Peek()
+		a.lyricsSizeChanged(!pressed.Peek())
+	})
+	ui.Effect(func() { value.Get(); pressed.Get(); hover.Get(); s.Repaint() })
 	s.Draw(func(p *ui.Painter, r ui.Rect) {
+		fraction := float32((value.Peek() - lyricsFontSizeMin) / (lyricsFontSizeMax - lyricsFontSizeMin))
+		fill := white.Alpha(0.86)
+		if hover.Peek() || pressed.Peek() {
+			fill = white
+		}
 		left, width := r.X+knob/2, r.W-knob
-		x, y := left+width*value, r.Y+r.H/2
-		p.Fill(ui.Rect{X: left, Y: y - track/2, W: width, H: track}, radixSage(true, 6), track/2)
+		x, y := left+width*fraction, r.Y+r.H/2
+		p.Fill(ui.Rect{X: left, Y: y - track/2, W: width, H: track}, white.Alpha(0.16), track/2)
+		defFrac := float32((lyricsFontSizeDefault - lyricsFontSizeMin) / (lyricsFontSizeMax - lyricsFontSizeMin))
+		defX := left + width*defFrac
+		p.Fill(ui.Rect{X: defX - 1.5, Y: y - 1.5, W: 3, H: 3}, white.Alpha(0.35), 1.5)
 		p.Fill(ui.Rect{X: left, Y: y - track/2, W: x - left, H: track}, fill, track/2)
-		p.Fill(ui.Rect{X: x - knob/2, Y: y - knob/2, W: knob, H: knob}, radixPaper, knob/2)
+		if hover.Peek() || pressed.Peek() || s.FocusVisible() {
+			halo := knob + 6
+			p.Fill(ui.Rect{X: x - halo/2, Y: y - halo/2, W: halo, H: halo}, white.Alpha(0.16), halo/2)
+		}
+		p.Fill(ui.Rect{X: x - knob/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 	})
 }
 
 func (a *app) lyricsSizeChanged(save bool) {
-	// A different size changes wrapping and line positions even while paused.
 	a.lyricAt = -2
-	// The offset stays where it is, not taken for the listener scrolling.
-	a.lyricGlide = lyricGlide{set: a.lyricScroll.Y}
 	if save {
 		a.lyricsSizeDirty = false
 		a.settings.save()
 	} else {
 		a.lyricsSizeDirty = true
 	}
+	a.refreshView()
 }

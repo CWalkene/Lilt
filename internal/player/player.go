@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -107,6 +108,77 @@ func New(post func(func())) *Player {
 		p.post(func() {})
 	})
 	return p
+}
+
+// ActiveCachePath returns the file currently used by the playback stream.
+func (p *Player) ActiveCachePath() string {
+	if p == nil || p.stream == nil {
+		return ""
+	}
+	d, _ := p.stream.source()
+	if d == nil {
+		return ""
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.file == nil {
+		return ""
+	}
+	return d.file.Name()
+}
+
+// SuspendForCacheMove detaches the active playback stream so open cache files
+// can be moved cleanly on Windows. wait closes the output and blocks until the
+// underlying file handle is released; resume reloads the suspended track from
+// the current cache at its previous position and play state.
+func (p *Player) SuspendForCacheMove() (wait func(context.Context), resume func()) {
+	noopWait := func(context.Context) {}
+	noopResume := func() {}
+	if p == nil {
+		return noopWait, noopResume
+	}
+	sess, hasSession := p.Session()
+	wasPlaying := p.playing
+	if p.cancelLoad != nil {
+		p.cancelLoad()
+		p.cancelLoad = nil
+	}
+	p.loading = false
+	out, st := p.out, p.stream
+	var dl *download
+	if st != nil {
+		dl, _ = st.source()
+		if dl != nil {
+			dl.abort()
+		}
+	}
+	p.out, p.stream, p.info = nil, nil, nil
+	p.playing, p.seeking = false, false
+	p.fade.attach(nil, 1)
+	if out != nil || st != nil || wasPlaying {
+		p.gen++
+		p.sync()
+	}
+	wait = func(ctx context.Context) {
+		if out != nil {
+			out.Pause()
+			out.Close()
+		} else if st != nil {
+			st.Close()
+		}
+		if dl != nil {
+			dl.waitReleased(ctx)
+		}
+	}
+	if !hasSession {
+		return wait, noopResume
+	}
+	return wait, func() {
+		p.queue, p.order = sess.Queue, sess.Order
+		p.shuffle, p.repeat = sess.Shuffle, sess.Repeat%3
+		p.radio = sess.Radio
+		p.loadSkipping(sess.At, 0, wasPlaying, time.Duration(sess.Position)*time.Millisecond)
+	}
 }
 
 // sync shows the system, and Changed, where playback is.
@@ -491,6 +563,34 @@ func (p *Player) OpenAudio() (Audio, error) {
 	return openShared(dl, p.track.Duration)
 }
 
+// ShareAudio reserves the current track's download immediately without
+// blocking on stream header I/O, returning an opener to call on a worker
+// goroutine and a release func to cancel if the opener is never called.
+// Canceling ctx aborts waits in the shared stream without interrupting playback.
+func (p *Player) ShareAudio() (open func(context.Context) (Audio, error), release func(), err error) {
+	if p.stream == nil || p.track == nil {
+		return nil, nil, errors.New("player: nothing loaded")
+	}
+	dl, _ := p.stream.source()
+	if !dl.share() {
+		return nil, nil, errors.New("player: the song is gone")
+	}
+	duration := p.track.Duration
+	var once sync.Once
+	drop := func() { once.Do(dl.release) }
+	return func(ctx context.Context) (Audio, error) {
+		var opened Audio
+		var openErr error
+		once.Do(func() {
+			opened, openErr = openSharedReserved(ctx, dl, duration)
+		})
+		if opened == nil && openErr == nil {
+			return nil, errors.New("player: audio handle already consumed")
+		}
+		return opened, openErr
+	}, drop, nil
+}
+
 // PlayOrder returns the queue's indices in play order, and where the
 // current track is among them, -1 for none.
 func (p *Player) PlayOrder() ([]int, int) { return p.order, p.at }
@@ -601,6 +701,7 @@ const seekGap = 30 * time.Millisecond
 func (p *Player) Seek(t time.Duration) {
 	if p.out == nil {
 		p.pending = t
+		p.sync()
 		return
 	}
 	out := p.out

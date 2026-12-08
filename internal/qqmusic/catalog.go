@@ -114,30 +114,57 @@ func PlaylistDetail(id int64) (*Playlist, error) {
 // Private owned playlists can return a successful empty shell from the public CGI.
 func ownedPlaylist(id int64) (*Playlist, error) {
 	s := sessionSnapshot()
-	var first object
-	var tracks []Track
-	total := 0
-	for page := 0; page < 100; page++ {
+	fetchPage := func(ctx context.Context, begin int) (object, []Track, int, error) {
 		var data object
-		if err := rpc("music.srfDissInfo.DissInfo", "CgiGetDiss", map[string]any{"disstid": id, "dirid": 0, "tag": true, "song_begin": len(tracks), "song_num": 100, "userinfo": true, "orderlist": true, "enc_host_uin": s.EncryptUin}, &data); err != nil {
-			return nil, err
+		if err := rpcWithCommContext(ctx, "music.srfDissInfo.DissInfo", "CgiGetDiss", map[string]any{"disstid": id, "dirid": 0, "tag": true, "song_begin": begin, "song_num": playlistPageSize, "userinfo": true, "orderlist": true, "enc_host_uin": s.EncryptUin}, &data, nil, nil); err != nil {
+			return nil, nil, 0, err
 		}
 		entries, err := playlistSongEntries(data, "music.srfDissInfo.DissInfo", "CgiGetDiss")
 		if err != nil {
+			return nil, nil, 0, err
+		}
+		return data, convertTracks(entries), len(entries), nil
+	}
+	first, firstTracks, firstCount, err := fetchPage(context.Background(), 0)
+	if err != nil {
+		return nil, err
+	}
+	total := int(number(first, "total_song_num"))
+	capHint := len(firstTracks)
+	if total > capHint && total <= 10000 {
+		capHint = total
+	}
+	tracks := append(make([]Track, 0, capHint), firstTracks...)
+	endsPlaylist := func(data object, rawCount int) bool {
+		// A full page can still have successors when the server omits hasmore.
+		return rawCount == 0 || !playlistHasMore(data) && (rawCount < playlistPageSize || data["hasmore"] != nil)
+	}
+	offset := firstCount
+	done := endsPlaylist(first, firstCount) || total > 0 && offset >= total
+	nextPage := 1
+	if !done && firstCount == playlistPageSize && total > playlistPageSize {
+		pages := min((total-1)/playlistPageSize, 99)
+		for _, res := range prefetchPlaylistPages(pages, fetchPage, playlistHasMore) {
+			if res.err != nil {
+				return nil, res.err
+			}
+			nextPage++
+			tracks = append(tracks, res.tracks...)
+			offset += res.rawCount
+			done = endsPlaylist(res.data, res.rawCount) || total > 0 && offset >= total
+			if done || res.rawCount < playlistPageSize {
+				break
+			}
+		}
+	}
+	for page := nextPage; !done && page < 100; page++ {
+		data, next, rawCount, err := fetchPage(context.Background(), offset)
+		if err != nil {
 			return nil, err
 		}
-		if page == 0 {
-			first = data
-			total = int(number(data, "total_song_num"))
-		}
-		next := convertTracks(entries)
-		if len(next) == 0 || len(tracks) > 0 && next[0].ID == tracks[0].ID {
-			break
-		}
 		tracks = append(tracks, next...)
-		if total > 0 && len(tracks) >= total || !playlistHasMore(data) && len(next) < 100 {
-			break
-		}
+		offset += rawCount
+		done = endsPlaylist(data, rawCount) || total > 0 && offset >= total
 	}
 	info := obj(first["dirinfo"])
 	p := &Playlist{ID: id, Name: text(info, "title"), CoverURL: text(info, "picurl"), Description: text(info, "desc"), TrackCount: total, Tracks: tracks}

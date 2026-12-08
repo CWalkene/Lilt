@@ -1,76 +1,108 @@
 package app
 
 import (
+	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 const scrollHoverQuiet = 100 * time.Millisecond
+const listHoverGlideDuration = 175 * time.Millisecond
+const rowHoverRevealDelay = 0
+const rowHoverFadeDuration = time.Nanosecond
 
-func rowHoverReveal(row ui.Element, hovered bool) bool {
-	return hovered || row.FocusVisible()
-}
-
-type scrollHoverState struct {
-	lastY        float32
-	hasY         bool
-	quietUntil   time.Time
-	frozen       bool
-	freezeX      float32
-	freezeY      float32
-	hasFreezePos bool
+func rowHoverReveal(row ui.Element, hovered func() bool) func() bool {
+	return func() bool { return row.FocusVisible() || hovered() }
 }
 
 // scrollHoverAllowed keeps stationary pointers from lighting up passing rows.
-// Call it after TrackScroll and before building the rows.
-func scrollHoverAllowed(c *ui.Context, container ui.Element, scrollY float32) bool {
-	st := ui.Local(container, "scroll-quiet", func() scrollHoverState { return scrollHoverState{} })
-	dy := scrollY - st.lastY
-	moving := st.hasY && (dy > 0.5 || dy < -0.5)
-	st.lastY, st.hasY = scrollY, true
-	if !moving && !st.frozen {
-		return true
-	}
-
-	now := c.Now()
-	if !moving && !now.Before(st.quietUntil) {
-		st.frozen = false
-		return true
-	}
-	x, y, over := container.PointerPosition()
-	if moving {
-		st.frozen = true
-		st.freezeX, st.freezeY, st.hasFreezePos = x, y, over
-		st.quietUntil = now.Add(scrollHoverQuiet)
-	} else if over {
-		dx, dy := x-st.freezeX, y-st.freezeY
-		if !st.hasFreezePos || dx*dx+dy*dy > 2.5*2.5 {
-			st.frozen = false
-			return true
+func scrollHoverAllowed(container ui.Element, scrollY func() float32) func() bool {
+	c := ui.Current()
+	allowed := ui.NewSignal(true)
+	var last, frozen ui.Point
+	var cancel func()
+	ui.Watch(scrollY, func(y, previous float32) {
+		if math.Abs(float64(y-previous)) <= 0.5 {
+			return
 		}
-	}
-	if over {
-		c.After(st.quietUntil.Sub(now))
-	}
-	return false
+		frozen = last
+		allowed.Set(false)
+		if cancel != nil {
+			cancel()
+		}
+		cancel = c.After(scrollHoverQuiet, func() { allowed.Set(true) })
+	})
+	container.OnPointerMove(func(x, y float32) {
+		last = ui.Point{X: x, Y: y}
+		dx, dy := x-frozen.X, y-frozen.Y
+		if dx*dx+dy*dy > 6.25 {
+			allowed.Set(true)
+		}
+	})
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	return allowed.Get
 }
 
-func quietRowBackground(row ui.Element, p palette, playing, hovered bool) ui.Color {
-	pressed := row.Pressed()
-	active := hovered || row.FocusVisible() || pressed
-	switch {
-	case playing && pressed:
-		return radixGreen(p.dark, 5)
-	case playing && active:
-		return radixGreen(p.dark, 4)
-	case playing:
-		return radixGreen(p.dark, 3)
-	case pressed && p.press.A > 0:
-		return p.press
-	case active:
-		return p.hover
-	default:
-		return ui.Transparent
+func quietHoverTint(p palette) s.Color {
+	if p.hover.A > 0 && p.hover.A < 255 {
+		return p.hover.Alpha(0.65)
 	}
+	return p.hover.Alpha(0.52)
+}
+
+type hoverGlideTarget struct{}
+
+// within keeps API compatibility with upstream list and sidebar callers.
+func (t hoverGlideTarget) within(ui.Element) *hoverGlideTarget {
+	return &t
+}
+
+func (t *hoverGlideTarget) bind(row ui.Element, _, allowHover func() bool) func() bool {
+	inside := ui.NewSignal(false)
+	row.OnHover(inside.Set)
+	return func() bool { return inside.Get() && allowHover() }
+}
+
+// currentRowFill is the playing row's background at rest (0), under the pointer (1) and pressed (2).
+func currentRowFill(p palette, level int) s.Color {
+	if p.glass {
+		return white.Alpha([...]float32{0.12, 0.16, 0.2}[level])
+	}
+	return radixGreen(p.dark, 3+level)
+}
+
+// background applies instant hover, focus, pressed and playing fills without a gliding capsule.
+func (t *hoverGlideTarget) background(row ui.Element, p palette, playing, allowHover func() bool) func() bool {
+	hovered := t.bind(row, playing, allowHover)
+	pressed := ui.NewSignal(false)
+	row.OnPress(pressed.Set)
+	row.Style(s.Background(func() s.Color {
+		on, isPressed := playing(), pressed.Get()
+		active := hovered() || row.FocusVisible() || isPressed
+		switch {
+		case on && isPressed:
+			return currentRowFill(p, 2)
+		case on && active:
+			return currentRowFill(p, 1)
+		case on:
+			return currentRowFill(p, 0)
+		case isPressed && p.press.A > 0:
+			return p.press
+		case active:
+			return p.hover
+		default:
+			return s.Transparent
+		}
+	}))
+	return hovered
+}
+
+func hoverGlide(ui.Element, s.Color, float32, time.Duration, float32, float32) *hoverGlideTarget {
+	return &hoverGlideTarget{}
 }

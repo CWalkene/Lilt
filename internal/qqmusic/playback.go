@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"path"
@@ -223,6 +224,9 @@ func streamResponds(ctx context.Context, domain, purl string) bool {
 	if err != nil {
 		return false
 	}
+	if res.StatusCode == http.StatusPartialContent {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64))
+	}
 	res.Body.Close()
 	return res.StatusCode == http.StatusOK || res.StatusCode == http.StatusPartialContent
 }
@@ -278,7 +282,7 @@ func playLyrics(mid string) (lrc, translation, qrc string, err error) {
 	}
 	// Verify the payload itself: version fields alone do not prove word timing.
 	switch {
-	case len(lyrics.ParseQRC(original)) > 0:
+	case lyrics.HasQRC(original):
 		qrc = original
 	case lyricTimeTag.MatchString(original):
 		lrc = original
