@@ -93,6 +93,7 @@ func (d *taskbarLyrics) syncCoverWindow() {
 				d.closeControls()
 			}
 		})
+		d.refreshView()
 		return
 	}
 	if err := placeTaskbarLyricsCover(d.coverWin, d.placement); err != nil {
@@ -282,6 +283,7 @@ func (d *taskbarLyrics) showControls() {
 	d.controlsFrame = taskbarControlsFrame(d.controlsBounds, 0)
 	w.SetBounds(d.controlsFrame)
 	w.ShowInactive()
+	d.refreshView()
 	w.Invalidate()
 }
 
