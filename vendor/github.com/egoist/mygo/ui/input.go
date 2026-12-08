@@ -686,8 +686,9 @@ func (e *engine) track(p Point) {
 	for id := e.hovered; id != 0; id = e.n(id).parent {
 		if xe := e.ext[id]; xe != nil && xe.onMove != nil {
 			r := e.absRect(id)
+			at := e.unpose(id, p)
 			fn := xe.onMove
-			e.handle(func() { fn(p.X-r.X, p.Y-r.Y) })
+			e.handle(func() { fn(at.X-r.X, at.Y-r.Y) })
 			break
 		}
 	}
@@ -1504,6 +1505,18 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 			if x.snap != nil && !precise && e.snap.notch(id, 0, hdy) {
 				// One that snaps, to the next place it rests at.
 				return true, false
+			}
+			if !precise && !e.reduceMotion && virtualList(x) != nil {
+				vdx, vdy := hdx, hdy
+				if e.mods&Shift != 0 && vdx == 0 {
+					vdx, vdy = vdy, 0
+				}
+				if vdx == 0 && vdy != 0 {
+					if vl, ok := x.virt.(interface{ canScrollY(dy float32) bool }); ok && vl.canScrollY(vdy) {
+						e.wheelScroll(id, 0, vdy)
+						return true, false
+					}
+				}
 			}
 			off, _, _ := x.virt.bar()
 			took := false
