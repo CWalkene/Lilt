@@ -714,7 +714,6 @@ func (e *engine) barPress(p Point) bool {
 	case along >= tStart && along < tStart+tLen:
 		e.barDrag = barDrag{id: id, horizontal: !vertical, start: along, from: off,
 			travel: max(track-2*g.style.inset()-tLen, 0), reach: content - view}
-		e.stopWheel(id)
 		if xe.motion != nil && xe.motion.tracks[propScroll] != nil {
 			// A scroll on its way stops.
 			xe.motion.tracks[propScroll] = nil

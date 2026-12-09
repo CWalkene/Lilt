@@ -20,11 +20,17 @@ var npSpring = ui.SpringOptions{Duration: 340 * time.Millisecond}
 type nowPlayingState struct {
 	progress, shift *ui.Signal[float32]
 	held            *ui.Signal[bool]
+	backdrop        *ui.Signal[uint64]
 }
 
 func (a *app) npReadState() *nowPlayingState {
 	if a.npView == nil {
-		a.npView = &nowPlayingState{ui.NewSignal(a.npT), ui.NewSignal(a.npShift), ui.NewSignal(a.npHeld)}
+		a.npView = &nowPlayingState{
+			ui.NewSignal(a.npT),
+			ui.NewSignal(a.npShift),
+			ui.NewSignal(a.npHeld),
+			ui.NewSignal(uint64(0)),
+		}
 	}
 	return a.npView
 }
@@ -144,8 +150,9 @@ func (a *app) nowPlayingLayer() {
 			np.held.Set(false)
 			shift.Jump(0)
 			closeVelocity = 0
+			a.backdropCache.clearFade()
 			if a.backdropCache.style != backdropFog {
-				a.backdropCache.canvas, a.backdropCache.before = nil, nil
+				a.backdropCache.canvas = nil
 			}
 			a.queueList, a.queueAt, a.wallState.track = nil, -1, 0
 		})
@@ -218,6 +225,9 @@ func (a *app) nowPlayingView() {
 	pane := func() int { return content.Get().pane }
 	ui.Watch(pane, func(value, _ int) {
 		a.npPane = value
+		if value != paneStage {
+			a.stageStyleOpen = false
+		}
 		if value != paneQueue {
 			a.queueList, a.queueAt = nil, -1
 		}
@@ -244,6 +254,19 @@ func (a *app) nowPlayingView() {
 		}
 		return radixSage(true, 9)
 	}
+	np := a.npReadState()
+	type backdropKey struct {
+		art   *artwork
+		tint  mygostyle.Color
+		style string
+		size  ui.Size
+	}
+	ui.Watch(func() backdropKey {
+		a.viewRevision()
+		return backdropKey{background.Get(), tint(), a.settings.backdropStyle(), size.Get()}
+	}, func(_, _ backdropKey) {
+		np.backdrop.Set(np.backdrop.Peek() + 1)
+	})
 	accent := func() mygostyle.Color { return tint().Mix(white, 0.45) }
 	root.Children(func() {
 		// The shaded cover fills the window beneath all the controls.
@@ -292,11 +315,11 @@ func (a *app) nowPlayingView() {
 				case paneWall:
 					ui.DynamicOn(content.Get, func(parts composition) {
 						if parts.track != nil {
-							a.wallPane(parts.track, parts.art, ui.Untrack(accent), w, h, pointerIn, background.Get, tint)
+							a.wallPane(parts.track, parts.art, ui.Untrack(accent), w, h, pointerIn)
 						}
 					})
 				default:
-					a.nowPlayingBody(track, pane, accent, w, h, background.Get, tint)
+					a.nowPlayingBody(track, pane, accent, w, h)
 				}
 			})
 		})
@@ -328,7 +351,7 @@ func (a *app) paneForTrack(tr *qqmusic.Track) int {
 	return pane
 }
 
-func (a *app) nowPlayingBody(track func() *qqmusic.Track, selectedPane func() int, accent func() mygostyle.Color, w, h float32, bg func() *artwork, tint func() mygostyle.Color) {
+func (a *app) nowPlayingBody(track func() *qqmusic.Track, selectedPane func() int, accent func() mygostyle.Color, w, h float32) {
 	pl := a.pl
 
 	coverSize := max(48, npCoverSize(w, h))
@@ -426,7 +449,7 @@ func (a *app) nowPlayingBody(track func() *qqmusic.Track, selectedPane func() in
 					a.queuePane()
 				case paneLyrics:
 					if parts.track != nil {
-						a.lyricsPaneIn(parts.track, w, h, coverCenter.Get, spriteTop.Get, bg, tint)
+						a.lyricsPaneIn(parts.track, w, h, coverCenter.Get, spriteTop.Get)
 					}
 				case paneComments:
 					a.commentsPane(parts.track)
@@ -637,9 +660,7 @@ func (a *app) radioChip(name string) {
 		ui.Text(radioLabel(name)).Style(mygostyle.FontSize(11.5), mygostyle.FontWeight(700), mygostyle.LetterSpacing(0.3))
 		ui.Icon(iconX).Style(mygostyle.Width(11), mygostyle.Height(11), ui.LiveOpacity(cross))
 	})
-	chip.OnClick(func() {
-		a.exitRadio()
-	})
+	chip.OnClick(a.action(a.exitRadio))
 }
 
 // qualityBadge marks a lossless stream subtly so it blends with the cover backdrop.
@@ -756,10 +777,10 @@ func (a *app) paneTab(i int, label string) {
 }
 
 func (a *app) lyricsPane(tr *qqmusic.Track, h float32) {
-	a.lyricsPaneIn(tr, 0, h, nil, nil, nil, nil)
+	a.lyricsPaneIn(tr, 0, h, nil, nil)
 }
 
-func (a *app) lyricsPaneIn(tr *qqmusic.Track, w, h float32, anchorY, coverTop func() float32, bg func() *artwork, tint func() mygostyle.Color) {
+func (a *app) lyricsPaneIn(tr *qqmusic.Track, w, h float32, anchorY, coverTop func() float32) {
 	type lyricsContent struct {
 		first  *lyrics.Line
 		count  int
@@ -797,16 +818,14 @@ func (a *app) lyricsPaneIn(tr *qqmusic.Track, w, h float32, anchorY, coverTop fu
 					scroll = quietUnder(a.lyricScrollerIn(tr, h, "lyrics", topPad), dim)
 					if w > 0 {
 						fadeAlpha := func() float32 { return 1 - (1-quietFaded)*dim.Get() }
-						topFade := ui.Box().Key("lyrics-fade-top").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.Left(0), mygostyle.Right(0),
+						a.followBackdrop(ui.Box().Key("lyrics-fade-top")).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.Left(0), mygostyle.Right(0),
 							mygostyle.Height(64), ui.LiveOpacity(fadeAlpha)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 							a.backdropOver(p, ui.Rect{W: w, H: h}, r, func(t float32) float32 { return 1 - smoothstep(0.05, 0.95, t) })
 						})
-						a.syncBackdropOverlay(topFade, bg, tint)
-						bottomFade := ui.Box().Key("lyrics-fade-bottom").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(0), mygostyle.Left(0), mygostyle.Right(0),
+						a.followBackdrop(ui.Box().Key("lyrics-fade-bottom")).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(0), mygostyle.Left(0), mygostyle.Right(0),
 							mygostyle.Height(76), ui.LiveOpacity(fadeAlpha)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 							a.backdropOver(p, ui.Rect{W: w, H: h}, r, func(t float32) float32 { return smoothstep(0.05, 0.95, t) })
 						})
-						a.syncBackdropOverlay(bottomFade, bg, tint)
 					}
 				})
 				a.timedLines(scroll, lines, func() linesStyle {
@@ -975,6 +994,23 @@ func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func
 		}
 		return false
 	})
+	type scrollPosition struct {
+		y, maxY float32
+		moving  bool
+	}
+	followY := place.Y()
+	ui.Watch(func() scrollPosition {
+		return scrollPosition{place.Y(), place.MaxY(), place.Scrolling()}
+	}, func(next, previous scrollPosition) {
+		// A thumb drag or key moves the native scroll offset directly. A
+		// follow scroll either animates or lands at its target in one frame.
+		if !next.moving && math.Abs(float64(next.y-followY)) > 0.5 &&
+			math.Abs(float64(next.y-min(previous.y, next.maxY))) > 0.5 {
+			a.lyricBrowseUntil = c.Now().Add(3 * time.Second)
+			browse.Set(true)
+			scheduleBrowseResume()
+		}
+	})
 	hoverAllowed := scrollHoverAllowed(scroll, place.Y)
 	rows := make([]ui.Element, len(lines))
 	layout := ui.NewMemo(appearance)
@@ -1079,6 +1115,7 @@ func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func
 		if !browse.Peek() && (a.lyricAt != i || a.lyricResume) {
 			a.lyricResume = false
 			a.lyricAt = i
+			followY = y
 			place.ScrollTo(0, y, ui.Animation{Spring: ui.SpringOptions{Duration: 500 * time.Millisecond}})
 		}
 		return false

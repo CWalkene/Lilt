@@ -48,6 +48,24 @@ func find(t *testing.T, tt *ui.Tester, s string) ui.Rect {
 	return r
 }
 
+// The open cover wall adds and removes queue entries while playback stays on the same song.
+func TestWallUpdatesWithQueueEdits(t *testing.T) {
+	a, tt := wallApp(t, 4, 0)
+	defer tt.Close()
+	before := find(t, tt, "歌000")
+	a.pl.PlayNext(qqmusic.Track{ID: 20, Name: "Added cover", Duration: 200000})
+	tt.Frame()
+	find(t, tt, "Added cover")
+	a.pl.Remove(1)
+	tt.Frame()
+	if _, found := tt.Find("歌001"); found {
+		t.Fatal("the removed queue entry kept its wall tile")
+	}
+	if a.pl.Current().ID != 1 || a.pl.Playing() || find(t, tt, "歌000") != before {
+		t.Fatal("editing the queue moved the current cover or changed playback")
+	}
+}
+
 // A click on a cover plays its song; a drag that starts on one moves the
 // wall and plays nothing.
 func TestWallPlaysTheCoverClicked(t *testing.T) {
@@ -129,6 +147,90 @@ func TestWallFollowsTheTrackpad(t *testing.T) {
 	moved := find(t, tt, "歌003")
 	if dx, dy := moved.X-r.X, moved.Y-r.Y; dx > -170 || dx < -190 || dy > -50 || dy < -70 {
 		t.Errorf("scrolled by (180, 60), the cover moved by (%v, %v)", dx, dy)
+	}
+}
+
+// After scrolling and dragging the wall, pointer moves alone reveal the artist on the cover under the pointer.
+func TestWallHoverFollowsScrolledAndDraggedCovers(t *testing.T) {
+	a, tt := wallApp(t, 300, 0)
+	for i := range a.pl.Queue() {
+		a.pl.Queue()[i].Artists = []qqmusic.Artist{{Name: fmt.Sprintf("Wall artist %03d", i)}}
+	}
+	checkHover := func(i, previous int) {
+		t.Helper()
+		cover := find(t, tt, fmt.Sprintf("歌%03d", i))
+		tt.MoveTo(cover.Center())
+		if caption, ok := tt.Find(fmt.Sprintf("Wall artist %03d", i)); !ok || !cover.Contains(caption.Center()) {
+			t.Fatalf("hovering over cover %d at %v revealed artist at %v (found: %v)", i, cover, caption, ok)
+		}
+		if previous >= 0 {
+			if _, ok := tt.Find(fmt.Sprintf("Wall artist %03d", previous)); ok {
+				t.Fatalf("cover %d still shows its artist after leaving it", previous)
+			}
+		}
+	}
+	tt.Scroll(find(t, tt, "歌003").Center(), 180, 60)
+	checkHover(4, -1)
+	checkHover(5, 4)
+	drag(tt, find(t, tt, "歌005"), -300, 200*time.Millisecond)
+	checkHover(6, 5)
+	checkHover(7, 6)
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
+	if _, ok := tt.Find("Wall artist 007"); ok {
+		t.Fatal("the caption stayed visible after leaving the wall")
+	}
+	if got := a.pl.Current().ID; got != 1 {
+		t.Fatalf("moving over the wall played track %d", got)
+	}
+}
+
+// A short wall can still reveal the cover's caption during its entrance, when the wall sits below its layout box.
+func TestWallHoverDuringEntrance(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.npT = 0.55
+	a.pl.Cue([]qqmusic.Track{{ID: 1, Name: "Current"}, {ID: 2, Name: "Next", Artists: []qqmusic.Artist{{Name: "Next artist"}}}})
+	tt := ui.NewTester(func() { a.wall(220, 920, 400, 72, 112, 72) }, 920, 620)
+	cover := find(t, tt, "Next")
+	tt.MoveTo(ui.Point{X: cover.Center().X, Y: cover.Y + cover.H - 5})
+	if _, ok := tt.Find("Next artist"); !ok {
+		t.Fatal("the visible bottom of the entering cover did not reveal its caption")
+	}
+	tt.MoveTo(ui.Point{X: 10, Y: cover.Center().Y})
+	if _, ok := tt.Find("Next artist"); ok {
+		t.Fatal("the caption stayed visible in the empty space beside the short wall")
+	}
+}
+
+// The leading edge of a cover still responds to hover when its row sways past the edge of the wall plane.
+func TestWallHoverOnSwayingCover(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.npT = 1
+	a.pl.Cue([]qqmusic.Track{{ID: 1, Name: "Current", Artists: []qqmusic.Artist{{Name: "Current artist"}}}, {ID: 2, Name: "Next"}})
+	var c *ui.Context
+	tt := ui.NewTester(func() {
+		c = ui.Current()
+		a.wall(220, 920, 400, 72, 112, 72)
+	}, 920, 620)
+	side, wait := rowSwayTarget(0, c.Now())
+	if side < 0 {
+		wait += wallSwayHalf
+	}
+	// Start playback just after the next leftward swing begins on the tester's clock.
+	tt.Advance(wait + 20*time.Millisecond)
+	a.pl.Hold(0)
+	a.refreshView()
+	tt.Frame()
+	tt.Advance(wallSwayHalf / 2)
+	cover := find(t, tt, "Current")
+	pointer := ui.Point{X: cover.X + 10, Y: cover.Center().Y}
+	if pointer.X >= a.wallState.shown.X {
+		t.Fatalf("the cover did not move past the wall plane before the pointer test: %v", cover)
+	}
+	tt.MoveTo(pointer)
+	if _, ok := tt.Find("Current artist"); !ok {
+		t.Fatal("the leading edge of the swaying cover did not reveal its caption")
 	}
 }
 

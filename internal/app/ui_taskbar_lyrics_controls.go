@@ -84,11 +84,12 @@ func (d *taskbarLyrics) controlsView() {
 
 func (d *taskbarLyrics) controlsBody(c *ui.Context, dark bool, background func() s.Color, shown *ui.Animated) {
 	a, pl := d.a, d.a.pl
-	theme := *c.Theme()
-	theme.Dark = dark
-	p := paletteFor(&theme)
+	p := paletteForDark(dark)
 	text, muted := radixGray(dark, 12), radixGray(dark, 11)
-	position := a.playbackPosition()
+	surface := playerSurface
+	if !dark {
+		surface = playerLightSurface
+	}
 	playing := func() bool { d.observeView(); return pl.Playing() }
 	panel := ui.Column().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(taskbarControlsHeight),
 		s.Padding(12), s.Gap(8), s.TextColor(text), s.Background(background)).
@@ -137,30 +138,24 @@ func (d *taskbarLyrics) controlsBody(c *ui.Context, dark bool, background func()
 				ui.Text(artist).Style(s.FontSize(13), s.LineHeight(1.15), s.TextColor(muted), s.SingleLine(true)).TooltipTruncated()
 			})
 			ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-				iconButton(iconPrev, 18, text, "上一首", playerSurface).Style(s.Width(28), s.Height(28), s.NoShrink(true)).
+				iconButton(iconPrev, 18, text, "上一首", surface).Style(s.Width(28), s.Height(28), s.NoShrink(true)).
 					OnClick(func() { pl.Prev(); d.refreshView(); a.redraw() })
 				ui.Show(playing, func() {
-					playButton(true, 20, text, playerSurface).Style(s.Width(36), s.Height(36), s.NoShrink(true)).
+					playButton(true, 20, text, surface).Style(s.Width(36), s.Height(36), s.NoShrink(true)).
 						OnClick(func() { pl.TogglePlay(); d.refreshView(); a.redraw() })
 				}, func() {
-					playButton(false, 20, text, playerSurface).Style(s.Width(36), s.Height(36), s.NoShrink(true)).
+					playButton(false, 20, text, surface).Style(s.Width(36), s.Height(36), s.NoShrink(true)).
 						OnClick(func() { pl.TogglePlay(); d.refreshView(); a.redraw() })
 				})
-				iconButton(iconNext, 18, text, "下一首", playerSurface).Style(s.Width(28), s.Height(28), s.NoShrink(true)).
+				iconButton(iconNext, 18, text, "下一首", surface).Style(s.Width(28), s.Height(28), s.NoShrink(true)).
 					OnClick(func() { pl.Next(); d.refreshView(); a.redraw() })
 			})
 		})
 		ui.Column().Style(s.Gap(0)).Children(func() {
-			a.scrubber(&d.scrub, radixGray(dark, 8), p.text.Alpha(0.75), 14, p.accent).Style(s.Width(s.Fill))
+			slider, position := a.scrubberWithPosition(&d.scrub, radixGray(dark, 8), p.text.Alpha(0.75), 14, p.accent)
+			slider.Style(s.Width(s.Fill))
 			ui.Row().Style(s.Height(14), s.Justify(s.SpaceBetween), s.TextColor(muted)).Children(func() {
-				ui.Text(func() string {
-					current := position.Get()
-					d.observeView()
-					if d.scrub.active || d.scrub.held {
-						current = secs(d.scrub.v)
-					}
-					return clock(current)
-				}).Style(s.FontSize(11.5), s.FontFeatures("tnum"))
+				ui.Text(func() string { return clock(position()) }).Style(s.FontSize(11.5), s.FontFeatures("tnum"))
 				ui.Text(func() string {
 					d.observeView()
 					return clock(pl.Duration())

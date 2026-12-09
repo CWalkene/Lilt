@@ -27,6 +27,56 @@ func TestPlayEmptyQueue(t *testing.T) {
 	}
 }
 
+// Changing shuffle or repeat publishes the updated mode and play order even when the queue is empty.
+func TestPlaybackModeChangesNotify(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		tracks []qqmusic.Track
+	}{
+		{name: "empty queue"},
+		{name: "queued tracks", tracks: []qqmusic.Track{{ID: 1}, {ID: 2}, {ID: 3}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(func(func()) {})
+			if len(tc.tracks) > 0 {
+				p.Cue(tc.tracks)
+				p.at = 1
+				p.track = &p.queue[p.at]
+			}
+			var wantRepeat RepeatMode
+			var wantShuffle bool
+			var notifications int
+			p.Changed = func() {
+				notifications++
+				if p.Shuffle() != wantShuffle || p.Repeat() != wantRepeat {
+					t.Errorf("notification saw shuffle=%v, repeat=%v, want %v and %v", p.Shuffle(), p.Repeat(), wantShuffle, wantRepeat)
+				}
+				if len(tc.tracks) > 0 {
+					order, at := p.PlayOrder()
+					if wantShuffle && (at != 0 || order[0] != 1) || !wantShuffle && (at != 1 || !slices.Equal(order, []int{0, 1, 2})) {
+						t.Errorf("notification saw order %v at %d with shuffle=%v", order, at, wantShuffle)
+					}
+				}
+			}
+			check := func(change func()) {
+				t.Helper()
+				before := notifications
+				change()
+				if notifications != before+1 {
+					t.Fatalf("got %d notifications for the change, want one", notifications-before)
+				}
+			}
+			wantShuffle = true
+			check(p.ToggleShuffle)
+			wantShuffle = false
+			check(p.ToggleShuffle)
+			for _, wantRepeat = range []RepeatMode{RepeatAll, RepeatOne, RepeatOff} {
+				check(p.CycleRepeat)
+			}
+		})
+	}
+}
+
 // Switching tracks cancels the old audio request even before it creates a decoder.
 func TestSwitchTrackCancelsOldAudio(t *testing.T) {
 	data, err := os.ReadFile("testdata/seek.mp3")
@@ -408,6 +458,25 @@ func TestEndRadio(t *testing.T) {
 	p.refill()
 	if asked != 0 {
 		t.Error("asked the radio after leaving it")
+	}
+}
+
+// Ending an active radio publishes its changed queue exactly once, even with no feed in progress.
+func TestEndRadioNotifiesChanged(t *testing.T) {
+	p := &Player{at: -1}
+	p.Cue([]qqmusic.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+	p.AttachRadio("fm", func(func([]qqmusic.Track)) { t.Error("unexpected refill") })
+	changed := 0
+	p.Changed = func() {
+		changed++
+		if p.Radio() != "" || len(p.Queue()) != 1 || p.Current().ID != 1 {
+			t.Error("notification ran before the radio exit took effect")
+		}
+	}
+	p.EndRadio()
+	p.EndRadio()
+	if changed != 1 {
+		t.Fatalf("got %d notifications, want one", changed)
 	}
 }
 

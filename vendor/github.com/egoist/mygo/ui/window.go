@@ -104,9 +104,12 @@ var newGPU = newGPURenderer
 // prepareGPU, where the platform has it, reports whether what the GPU
 // renderers need, that is slow to make, is made: where it is not, it makes
 // it off the main thread, and ready, unless nil, runs once it is, or failed
-// to be, on any goroutine. Windows sets it: the first D3D11CreateDevice of
-// a process takes up to a second on some drivers (#2688).
-var prepareGPU func(ready func()) bool
+// to be, on any goroutine. It is called on the main thread, with the
+// surface the renderer would draw on. Windows sets it: the first
+// D3D11CreateDevice of a process takes up to a second on some drivers
+// (#2688). So does Linux, where the Vulkan instance is made on the main
+// thread, after GTK's own, and the device off it (#2965).
+var prepareGPU func(s platform.Surface, ready func()) bool
 
 // AttachContent connects the content to a window; package mygo calls it.
 func (v *Content) AttachContent(conn *surface.Conn) {
@@ -153,7 +156,7 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 	h.direction()
 	go text.Shared().Preload()
 	if h.preparesGPU() {
-		prepareGPU(nil)
+		prepareGPU(conn.Surface, nil)
 	}
 	e.systemTheme()
 	h.size()
@@ -288,8 +291,11 @@ type windowHost struct {
 	// the sRGB gamut (see wideHold), until wideUntil.
 	wide      bool
 	wideUntil time.Time
-	// wait is what the window's paced frames wait on (displaywait.go).
-	wait *displayWait
+	// wait is what the window's paced frames wait on (displaywait.go),
+	// and frameAt the time the display asked for the frame drawn once it
+	// could take it.
+	wait    *displayWait
+	frameAt time.Time
 }
 
 // direction lays the window out in the direction of the app's language,
@@ -458,11 +464,17 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		e.wake()
 		return false
 	case platform.SurfaceFrame:
-		if ev.Paced && h.waitDisplay() {
+		if ev.Paced && h.waitDisplay(time.Now()) {
 			return true
 		}
 		h.drawsNow()
 		at := time.Now()
+		if !h.frameAt.IsZero() {
+			// Drawn once the display could take it (waitDisplay): at the
+			// time it asked for the frame. One held as well draws at the
+			// time it does.
+			at, h.frameAt = h.frameAt, time.Time{}
+		}
 		if h.holds() {
 			h.held = true
 			return false
@@ -604,7 +616,7 @@ func (h *windowHost) waitGPU() bool {
 		return false
 	}
 	if n := h.conn.Surface.Native(); n == (platform.SurfaceNative{}) || n.Composed ||
-		prepareGPU(func() { h.conn.Post(h.gpuReady) }) {
+		prepareGPU(h.conn.Surface, func() { h.conn.Post(h.gpuReady) }) {
 		return false
 	}
 	h.gpuWaiting = true

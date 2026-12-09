@@ -66,7 +66,7 @@ func (a *app) homePage() {
 					label = "更新中…"
 				}
 				a.shelfAction(iconReload, label).Label("更换歌曲推荐").Disabled(busy).
-					Style(style.Margin(0, 0, 18, 0)).OnClick(a.loadSongShelves)
+					Style(style.Margin(0, 0, 18, 0)).OnClick(a.action(a.loadSongShelves))
 			}
 		})
 		if loading {
@@ -110,8 +110,11 @@ func (a *app) chartsPage() {
 		return
 	}
 	top, bottom := a.insets()
-	a.setPageScroll(a.pageState().scroll)
-	ui.ScrollView().Key("charts").TrackScroll(a.pageState().scroll).Style(style.Grow(1), style.Padding(top+pageGap, pagePad, bottom+48, pagePad)).ScrollbarInsets(style.Pad(top, 0, bottom, 0)).Children(func() {
+	state := a.pageState().scroll
+	a.setPageScroll(state)
+	scroll := ui.ScrollView().Key("charts").TrackScroll(state).Style(style.Grow(1), style.Padding(top+pageGap, pagePad, bottom+48, pagePad)).ScrollbarInsets(style.Pad(top, 0, bottom, 0))
+	allowHover := scrollHoverAllowed(scroll, state.Y)
+	scroll.Children(func() {
 		a.heading("排行榜", "每日更新")
 		if loading {
 			s := a.pageShimmer()
@@ -132,7 +135,7 @@ func (a *app) chartsPage() {
 			rest := a.charts[4:]
 			ui.Box().Style(style.Columns(style.Repeat(a.columns(150), style.Fr(1))), style.GapX(20), style.GapY(28)).Children(func() {
 				for i := range rest {
-					a.playlistCard(&rest[i])
+					a.playlistCard(&rest[i], allowHover)
 				}
 			})
 		}
@@ -152,10 +155,15 @@ func (a *app) playlistCard(pl *qqmusic.Playlist, allowHover ...func() bool) {
 func (a *app) coverCard(name, cover string, playCount float64, sub string, play func(), allowHover ...func() bool) ui.Element {
 	p := a.pal
 	hover := ui.NewSignal(false)
-	hovered := hover.Get
-	if len(allowHover) > 0 && allowHover[0] != nil {
-		allow := allowHover[0]
-		hovered = func() bool { return hover.Get() && allow() }
+	var allow func() bool
+	if len(allowHover) > 0 {
+		allow = allowHover[0]
+	}
+	hovered := func() bool {
+		if !hover.Get() {
+			return false
+		}
+		return allow == nil || allow()
 	}
 	card := ui.ButtonBase().Style(style.Direction(style.Vertical), style.Gap(10), style.Align(style.Stretch), style.Justify(style.Start)).
 		FocusRing(false).Label(name).OnHover(hover.Set)
@@ -407,7 +415,12 @@ func (a *app) trackRowsWithKey(key any, state *listScrollState, tracks []qqmusic
 
 // nowPlayingBars dance in the row of the track playing.
 func (a *app) nowPlayingBars(color style.Color) {
-	ui.Box().Style(style.Width(16), style.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
+	meter := ui.Box().Style(style.Width(16), style.Height(14))
+	ui.Watch(func() bool {
+		a.viewRevision()
+		return a.pl.Playing() && a.pl.Ready()
+	}, func(_, _ bool) { meter.Repaint() })
+	meter.Draw(func(p *ui.Painter, r ui.Rect) {
 		lv, live := a.pl.Levels()
 		a.rowBars.step(p.Now(), lv, live)
 		drawBars(p, r, &a.rowBars, 4, color, 2.5)

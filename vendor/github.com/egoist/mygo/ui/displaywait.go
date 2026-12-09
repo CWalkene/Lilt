@@ -30,9 +30,11 @@ type displayWaiter interface {
 // nil until a frame waits.
 type displayWait struct {
 	// waiting tells that a paced frame waits for on, the GPU renderer or
-	// the refresh, to be able to draw it; ready draws it then through wake.
+	// the refresh, to be able to draw it; ready draws it then, at the
+	// time the display asked for it (at), through wake.
 	waiting bool
 	on      displayWaiter
+	at      time.Time
 	wake    func()
 	ready   func()
 	// refresh paces the frames drawn in memory on a surface that shows
@@ -133,7 +135,7 @@ func (h *windowHost) waiter() displayWaiter {
 // the main thread, as for a drawable the display holds most of a refresh,
 // the frame draws once it can, built with the input that came meanwhile,
 // at the time it was asked for, so that what moves keeps its pace.
-func (h *windowHost) waitDisplay() bool {
+func (h *windowHost) waitDisplay(at time.Time) bool {
 	w := h.waiter()
 	if _, paced := h.conn.Surface.(platform.PacedSurface); w == nil || !paced || h.conn.Post == nil {
 		return false
@@ -154,6 +156,7 @@ func (h *windowHost) waitDisplay() bool {
 			}
 			d.waiting, d.on = false, nil
 			if p, ok := h.conn.Surface.(platform.PacedSurface); ok {
+				h.frameAt = d.at
 				p.FrameNow()
 			}
 		}
@@ -162,7 +165,7 @@ func (h *windowHost) waitDisplay() bool {
 	if w.Ready(d.wake) {
 		return false
 	}
-	d.waiting, d.on = true, w
+	d.waiting, d.on, d.at = true, w, at
 	return true
 }
 

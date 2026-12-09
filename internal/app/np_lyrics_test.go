@@ -254,19 +254,19 @@ func TestLyricsBrowseAndFollowAgain(t *testing.T) {
 				t.Fatal("manual scrolling should not show a follow button")
 			}
 			// A line further on begins within 3s: lyrics stay at the browsed position.
-			a.pl.Hold(5 * time.Minute)
+			a.pl.Seek(3 * time.Minute)
 			a.refreshView()
 			tt.Frame()
 			tt.Advance(time.Second)
-			if a.lyricBrowseUntil.IsZero() || a.lyricScroll.Y() != browsed || a.lyricAt == 10 {
+			if a.lyricBrowseUntil.IsZero() || a.lyricScroll.Y() != browsed || a.lyricAt == 6 {
 				t.Fatalf("browsed lyrics followed before 3s: y=%v (was %v) line=%d browseUntil=%v", a.lyricScroll.Y(), browsed, a.lyricAt, a.lyricBrowseUntil)
 			}
 			// After 3 seconds of idle browsing while playing, lyrics follow again automatically.
 			tt.Advance(2 * time.Second)
-			if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 10 {
+			if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 6 {
 				t.Fatalf("did not resume following after 3s: browseUntil=%v line=%d", a.lyricBrowseUntil, a.lyricAt)
 			}
-			if r, ok := tt.Find("第10句歌词"); !ok || r.Y < 0 || r.Y+r.H > 500 {
+			if r, ok := tt.Find("第6句歌词"); !ok || r.Y < 0 || r.Y+r.H > 500 {
 				t.Fatalf("line sung is outside the pane: %+v, found=%v", r, ok)
 			}
 
@@ -276,11 +276,11 @@ func TestLyricsBrowseAndFollowAgain(t *testing.T) {
 			if a.lyricBrowseUntil.IsZero() {
 				t.Fatal("scrolling back did not pause following")
 			}
-			if err := tt.Click("第8句歌词"); err != nil {
+			if err := tt.Click("第5句歌词"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Advance(2 * time.Second)
-			if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 8 || a.pl.Position() != 4*time.Minute {
+			if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 5 || a.pl.Position() < 150*time.Second || a.pl.Position() >= 180*time.Second {
 				t.Fatalf("clicked line: browseUntil=%v line=%d position=%v", a.lyricBrowseUntil, a.lyricAt, a.pl.Position())
 			}
 
@@ -298,7 +298,7 @@ func TestLyricsBrowseAndFollowAgain(t *testing.T) {
 			a.refreshView()
 			tt.Frame()
 			tt.Advance(time.Second)
-			if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 8 {
+			if !a.lyricBrowseUntil.IsZero() || a.lyricAt != 5 {
 				t.Fatalf("resuming playback did not restore lyric follow: browseUntil=%v line=%d", a.lyricBrowseUntil, a.lyricAt)
 			}
 		})

@@ -150,8 +150,9 @@ func (a *app) toggleSubscribe(d *podcastData) {
 	} else {
 		pod.SubCount--
 	}
+	subscribe := subscribePodcast
 	go func() {
-		err := subscribePodcast(pod.ID, sub)
+		err := subscribe(pod.ID, sub)
 		a.post(func() {
 			d.subscribing = false
 			switch {
@@ -219,9 +220,9 @@ func (a *app) podcastPage() {
 					if pod.Subed {
 						icon, label = iconCheck, "已订阅"
 					}
-					pillButton(icon, label, p.hover.Over(p.bg), p.text).OnClick(func() {
+					pillButton(icon, label, p.hover.Over(p.bg), p.text).Disabled(d.subscribing).OnClick(a.action(func() {
 						a.toggleSubscribe(d)
-					})
+					}))
 				})
 			})
 		})
@@ -422,8 +423,11 @@ func (a *app) podcastsPage() {
 		return
 	}
 	top, bottom := a.insets()
-	a.setPageScroll(a.pageState().scroll)
-	ui.ScrollView().Key("podcasts").TrackScroll(a.pageState().scroll).Style(style.Grow(1), style.Padding(top+pageGap, pagePad, bottom+48, pagePad)).ScrollbarInsets(style.Pad(top, 0, bottom, 0)).Children(func() {
+	state := a.pageState().scroll
+	a.setPageScroll(state)
+	scroll := ui.ScrollView().Key("podcasts").TrackScroll(state).Style(style.Grow(1), style.Padding(top+pageGap, pagePad, bottom+48, pagePad)).ScrollbarInsets(style.Pad(top, 0, bottom, 0))
+	allowHover := scrollHoverAllowed(scroll, state.Y)
+	scroll.Children(func() {
 		a.heading("播客", "")
 		cols := a.columns(150)
 		if !t.hotPage.loaded {
@@ -446,7 +450,7 @@ func (a *app) podcastsPage() {
 			first = false
 			ui.Box().Key(title).Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.GapX(20), style.GapY(28)).Children(func() {
 				for i := range pods {
-					a.podcastCard(&pods[i])
+					a.podcastCard(&pods[i], allowHover)
 				}
 			})
 		}
@@ -460,7 +464,7 @@ func (a *app) podcastsPage() {
 // podcastCard is a podcast's cover over its name and, for those the
 // listener subscribes to, its newest episode; for the others, why to
 // listen.
-func (a *app) podcastCard(pod *qqmusic.Podcast) {
+func (a *app) podcastCard(pod *qqmusic.Podcast, allowHover ...func() bool) {
 	sub := pod.LastProgram
 	if sub == "" {
 		sub = pod.RcmdText
@@ -469,6 +473,6 @@ func (a *app) podcastCard(pod *qqmusic.Podcast) {
 		sub = pod.DJ.Nickname
 	}
 	id := pod.ID
-	a.coverCard(pod.Name, pod.PicURL, pod.PlayCount, sub, func() { a.playPodcast(id) }).
+	a.coverCard(pod.Name, pod.PicURL, pod.PlayCount, sub, func() { a.playPodcast(id) }, allowHover...).
 		OnClick(func() { a.open(route{page: pagePodcast, id: id}) })
 }

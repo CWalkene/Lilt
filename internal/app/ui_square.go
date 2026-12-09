@@ -52,6 +52,7 @@ type squareState struct {
 	tagsErr     string
 	tagsOpen    bool
 	tagsTrigger ui.Element
+	tagsScroll  *ui.ScrollState
 
 	activeID   int64
 	activeName string
@@ -429,25 +430,31 @@ func (a *app) squareTabMatches(tab qqmusic.SquareTab) bool {
 func (a *app) squarePage() {
 	a.ensureSquareInit()
 	top, bottom := a.insets()
-	s := a.pageShimmer()
-	ui.DynamicOn(func() squareTabKey {
+	type layout struct {
+		tab  squareTabKey
+		dark bool
+	}
+	ui.DynamicOn(func() layout {
 		a.viewRevision()
-		return squareTabKey{id: a.square.activeID, ai: a.square.activeAI}
-	}, func(key squareTabKey) {
+		return layout{squareTabKey{id: a.square.activeID, ai: a.square.activeAI}, a.pal.dark}
+	}, func(l layout) {
+		key, s := l.tab, a.pageShimmer()
 		scroll := a.squareScrollState()
 		a.setPageScroll(scroll)
-		ui.ScrollView().Key(key).TrackScroll(scroll).Style(style.Grow(1), style.Padding(top+pageGap, pagePad, bottom+48, pagePad)).ScrollbarInsets(style.Pad(top, 0, bottom, 0)).Children(func() {
+		view := ui.ScrollView().Key(key).TrackScroll(scroll).Style(style.Grow(1), style.Padding(top+pageGap, pagePad, bottom+48, pagePad)).ScrollbarInsets(style.Pad(top, 0, bottom, 0))
+		allowHover := scrollHoverAllowed(view, scroll.Y)
+		view.Children(func() {
 			a.heading("歌单广场", "")
 			a.squareTabBar(s)
 			ui.Dynamic(func() {
 				a.viewRevision()
 				switch {
 				case key.id == squareTabEditorialID:
-					a.squareEditorialContent(s)
+					a.squareEditorialContent(s, allowHover)
 				case key.id <= 0:
-					a.squareRecommendContent(s)
+					a.squareRecommendContent(s, allowHover)
 				default:
-					a.squareCategoryContent(s)
+					a.squareCategoryContent(s, allowHover)
 				}
 			})
 		})
@@ -584,16 +591,21 @@ func (a *app) squareAllTagsButton(s shimmer) {
 			return 0
 		}), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond}, Pose: true}))
 	})
-	b.OnClick(func() {
+	b.OnClick(a.action(func() {
 		show := !open.Peek()
 		if show {
+			a.square.tagsScroll = ui.NewScrollState()
 			a.loadSquareAllTags()
 		}
 		open.Set(show)
-	})
+	}))
 
 	pop := popoverColors(p.dark)
 	ui.PopoverBase(b, open, func(panel ui.Element) {
+		if a.square.tagsScroll == nil {
+			a.square.tagsScroll = ui.NewScrollState()
+		}
+		scroll := a.square.tagsScroll
 		panel.Key("square-tags-popover").Style(style.Width(func() style.Length {
 			inner := c.Size().Get().Width - sidebarWidth - 2*pagePad
 			return style.Px(min(float32(580), max(340, inner)))
@@ -603,9 +615,19 @@ func (a *app) squareAllTagsButton(s shimmer) {
 			style.Shadow(style.BoxShadow{Y: 14, Blur: 36, Spread: -8, Color: p.cardShade}), style.TextColor(p.text)).Label("全部分类列表").
 			Focusable().FocusRing(false).AutoFocus()
 
-		ui.Dynamic(func() {
+		type tagsView struct {
+			first   *qqmusic.CategoryGroup
+			loading bool
+			err     string
+		}
+		ui.DynamicOn(func() tagsView {
 			a.viewRevision()
-			if a.square.tagsLoading && len(a.square.groups) == 0 {
+			if len(a.square.groups) > 0 {
+				return tagsView{first: &a.square.groups[0]}
+			}
+			return tagsView{loading: a.square.tagsLoading, err: a.square.tagsErr}
+		}, func(view tagsView) {
+			if view.loading {
 				ui.Column().Style(style.Padding(18, 20), style.Gap(12)).Children(func() {
 					for i := range 4 {
 						ui.Row().Key(i).Style(style.Gap(12), style.Align(style.Center)).Children(func() {
@@ -616,15 +638,15 @@ func (a *app) squareAllTagsButton(s shimmer) {
 				})
 				return
 			}
-			if a.square.tagsErr != "" && len(a.square.groups) == 0 {
+			if view.err != "" {
 				ui.Column().Style(style.Padding(24), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
-					ui.Text(a.square.tagsErr).Style(style.FontSize(12.5), style.TextColor(p.muted))
+					ui.Text(view.err).Style(style.FontSize(12.5), style.TextColor(p.muted))
 					ui.Button("重试").Key("retry-tags").OnClick(a.action(a.loadSquareAllTags))
 				})
 				return
 			}
 
-			ui.ScrollView().Key("tags-scroll").Style(style.Grow(1), style.Padding(16, 20)).Children(func() {
+			ui.ScrollView().Key("tags-scroll").TrackScroll(scroll).Style(style.Grow(1), style.Padding(16, 20)).Children(func() {
 				for gi, g := range a.square.groups {
 					if gi > 0 {
 						ui.Box().Style(style.Height(0.5), style.Margin(10, 0), style.Background(p.hairline))
@@ -671,7 +693,7 @@ func styleSquareButton(b ui.Element, bg, fg, hover, hoverText style.Color, selec
 	}
 }
 
-func (a *app) squareEditorialContent(s shimmer) {
+func (a *app) squareEditorialContent(s shimmer, allowHover func() bool) {
 	cols := a.columns(168)
 	if len(a.square.feedHead) == 0 {
 		if a.square.feedPage.loading {
@@ -690,12 +712,12 @@ func (a *app) squareEditorialContent(s shimmer) {
 
 	ui.Box().Key("head-grid").Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.GapX(20), style.GapY(28)).Children(func() {
 		for i := range a.square.feedHead {
-			a.playlistCard(&a.square.feedHead[i])
+			a.playlistCard(&a.square.feedHead[i], allowHover)
 		}
 	})
 }
 
-func (a *app) squareRecommendContent(s shimmer) {
+func (a *app) squareRecommendContent(s shimmer, allowHover func() bool) {
 	cols := a.columns(168)
 	if len(a.square.feedItems) == 0 {
 		if a.square.feedPage.loading {
@@ -714,13 +736,13 @@ func (a *app) squareRecommendContent(s shimmer) {
 
 	ui.Box().Key("feed-grid").Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.GapX(20), style.GapY(28)).Children(func() {
 		for i := range a.square.feedItems {
-			a.playlistCard(&a.square.feedItems[i])
+			a.playlistCard(&a.square.feedItems[i], allowHover)
 		}
 	})
 	a.pageFoot(&a.square.feedPage, a.loadMoreSquareFeed)
 }
 
-func (a *app) squareCategoryContent(s shimmer) {
+func (a *app) squareCategoryContent(s shimmer, allowHover func() bool) {
 	key := squareTabKey{id: a.square.activeID, ai: a.square.activeAI}
 	cat := a.square.cats[key]
 	cols := a.columns(168)
@@ -741,7 +763,7 @@ func (a *app) squareCategoryContent(s shimmer) {
 
 	ui.Box().Key("cat-grid").Style(style.Columns(style.Repeat(cols, style.Fr(1))), style.GapX(20), style.GapY(28)).Children(func() {
 		for i := range cat.items {
-			a.playlistCard(&cat.items[i])
+			a.playlistCard(&cat.items[i], allowHover)
 		}
 	})
 	a.pageFoot(&cat.page, func() { a.loadMoreSquareCategory(key) })
