@@ -419,8 +419,16 @@ func (a *app) navItem(icon *ui.SVG, label string, r route, allowHover bool, glid
 // distinct from hover across solid, Mica and Acrylic surfaces.
 func (a *app) styleSidebarItem(b ui.Element, selected func() bool, allowHover bool) {
 	p := a.pal
-	selectedStyle := s.Of(s.Background(a.sidebarColorsPeek(ui.Current()).selectedBg), s.TextColor(p.text))
-	restingStyle := s.Of(s.Background(s.Transparent), sidebarForeground(p, p.muted.Mix(p.text, 0.22), allowHover))
+	sc := a.sidebarColorsPeek(ui.Current())
+	selectedStyle := s.Of(s.Background(sc.selectedBg), s.TextColor(p.text))
+	restingStyle := s.Of(
+		s.Background(s.Transparent),
+		s.FocusVisible(s.Background(sc.hoverFill)),
+		sidebarForeground(p, p.muted.Mix(p.text, 0.22), allowHover),
+	)
+	if allowHover {
+		restingStyle = s.Of(restingStyle, s.Hover(s.Background(sc.hoverFill)))
+	}
 	// Keep the existing inset without drawing a frame around the selection.
 	b.Checked(selected).Style(s.BorderWidth(1), s.BorderColor(s.Transparent), s.Dynamic(func() s.Attr {
 		if selected() {
@@ -431,8 +439,7 @@ func (a *app) styleSidebarItem(b ui.Element, selected func() bool, allowHover bo
 }
 
 func sidebarForeground(p palette, resting s.Color, allowHover bool) s.Attr {
-	attrs := s.Of(s.TextColor(resting), s.FocusVisible(s.TextColor(p.text)),
-		ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 120 * time.Millisecond}}))
+	attrs := s.Of(s.TextColor(resting), s.FocusVisible(s.TextColor(p.text)))
 	if allowHover {
 		attrs = s.Of(attrs, s.Hover(s.TextColor(p.text)))
 	}
