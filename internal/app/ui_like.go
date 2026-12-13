@@ -419,7 +419,7 @@ func (a *app) likeButton(tr *qqmusic.Track, size float32, color s.Color, surface
 // playingLikeButton reserves room for the fan count so asynchronous loading
 // and track changes keep the button's dimensions stable.
 func (a *app) playingLikeButton(tr *qqmusic.Track, size float32, color s.Color, surface ...buttonSurface) ui.Element {
-	return a.likeButtonWithFans(tr, size, color, tr.ProgramID == 0, surface...)
+	return a.likeButtonWithFans(tr, size, color, true, surface...)
 }
 
 func (a *app) likeButtonWithFans(tr *qqmusic.Track, size float32, color s.Color, fans bool, surface ...buttonSurface) ui.Element {

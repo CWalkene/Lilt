@@ -20,7 +20,7 @@ type songFansState struct {
 
 func (a *app) syncSongFans() {
 	var id int64
-	if tr := a.pl.Current(); tr != nil && tr.ProgramID == 0 {
+	if tr := a.pl.Current(); tr != nil {
 		id = tr.ID
 	}
 	if a.quitting || a.win == nil || id == a.songFans.id {
@@ -63,7 +63,7 @@ func (a *app) loadSongFans() {
 
 func (a *app) refreshSongFans(id int64) {
 	tr := a.pl.Current()
-	if a.quitting || a.win == nil || tr == nil || tr.ProgramID != 0 || tr.ID != id {
+	if a.quitting || a.win == nil || tr == nil || tr.ID != id {
 		return
 	}
 	if a.songFans.id != id {

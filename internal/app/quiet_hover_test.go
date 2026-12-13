@@ -536,6 +536,31 @@ func assertHoverHidden(t *testing.T, tt *ui.Tester, rest *image.RGBA, r ui.Rect)
 	}
 }
 
+func assertHoverGlides(t *testing.T, tt *ui.Tester, rest *image.RGBA, from, to ui.Rect) {
+	t.Helper()
+	assertHoverGlideStarted(t, tt, rest, from, to)
+	tt.Advance(400 * time.Millisecond)
+	assertHoverHidden(t, tt, rest, from)
+	x, y := hoverSample(to)
+	if tt.Image().RGBAAt(x, y) == rest.RGBAAt(x, y) || tt.FrameRequested() {
+		t.Fatal("capsule did not settle on the new row")
+	}
+}
+
+func assertHoverGlideStarted(t *testing.T, tt *ui.Tester, rest *image.RGBA, from, to ui.Rect) {
+	t.Helper()
+	x, y := hoverSample(from)
+	if tt.Image().RGBAAt(x, y) == rest.RGBAAt(x, y) {
+		t.Fatalf("capsule did not start on the previous row at (%d, %d), moving from %v to %v", x, y, from, to)
+	}
+	tt.Advance(40 * time.Millisecond)
+	gapY := int((min(from.Y+from.H, to.Y+to.H) + max(from.Y, to.Y)) / 2)
+	gapX := int(from.X + from.W/2)
+	if tt.Image().RGBAAt(gapX, gapY) == rest.RGBAAt(gapX, gapY) {
+		t.Fatalf("capsule did not pass between rows at (%d, %d), moving from %v to %v", gapX, gapY, from, to)
+	}
+}
+
 func quietHoverInk(im *image.RGBA, r image.Rectangle) int {
 	sum := 0
 	for y := r.Min.Y; y < r.Max.Y; y++ {
