@@ -185,34 +185,31 @@ func TestNowPlayingHoldsStillWithoutBadge(t *testing.T) {
 	}
 }
 
-// ⌘ and a number choose Now Playing's tab in that place, for a song and
-// for an episode, whose tabs are others: its last is the comments, wherever
-// the captions it may have put it.
+// ⌘ and a number choose Now Playing's tab in that position.
 func TestCmdNumberChoosesTab(t *testing.T) {
-	for _, c := range []struct {
-		track qqmusic.Track
-		keys  []int // from 1, 0 for the last tab
-		panes []int
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.pl.Cue([]qqmusic.Track{{ID: 1, Name: "宝船", Duration: 200000}})
+	a.pl.SetLyrics(nil)
+	a.nowPlaying = true
+	tt := ui.NewTester(a.view, 1200, 800)
+	defer tt.Close()
+	tt.Frame()
+	for _, tc := range []struct {
+		key  ui.Key
+		pane int
 	}{
-		{qqmusic.Track{ID: 1, Name: "宝船", Duration: 200000}, []int{4, 2, 1}, []int{paneWall, paneStage, paneLyrics}},
-		{qqmusic.Track{ID: 2, Name: "节目", ProgramID: 9, Duration: 200000}, []int{0, 1}, []int{paneComments, paneProgram}},
+		{ui.Key4, paneWall},
+		{ui.Key2, paneStage},
+		{ui.Key1, paneLyrics},
+		{ui.Key3, paneQueue},
+		{ui.Key5, paneComments},
+		{ui.Key6, paneComments},
 	} {
-		a := newTestApp()
-		a.settings = defaultSettings()
-		a.pl.Cue([]qqmusic.Track{c.track})
-		a.pl.SetLyrics(nil)
-		a.nowPlaying = true
-		tt := ui.NewTester(a.view, 1200, 800)
+		tt.Key(ui.Cmd, tc.key)
 		tt.Frame()
-		for i, n := range c.keys {
-			if n == 0 {
-				n = len(a.npTabs())
-			}
-			tt.Key(ui.Cmd, ui.Key1+ui.Key(n-1))
-			tt.Frame()
-			if a.npPane != c.panes[i] {
-				t.Errorf("%s: ⌘%d chose pane %d, want %d", c.track.Name, n, a.npPane, c.panes[i])
-			}
+		if a.npPane != tc.pane {
+			t.Errorf("key %v chose pane %d, want %d", tc.key, a.npPane, tc.pane)
 		}
 	}
 }
@@ -386,6 +383,49 @@ func transitionApp(t *testing.T, reduceMotion bool) (*app, *ui.Tester) {
 		t.Fatal(err)
 	}
 	return a, tt
+}
+
+// A toggle alone must not rebuild the underlying page. An unrelated update
+// received while the page is covered can still require a rebuild on return.
+func TestNowPlayingToggleRetainsUnderlyingPage(t *testing.T) {
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.pl.Cue([]qqmusic.Track{{ID: 7, Name: "宝船", Duration: 200000}})
+	a.pl.SetLyrics(nil)
+	a.comments = commentState{track: 7, loaded: true}
+	a.npPane = paneLyrics
+	tt := ui.NewTester(a.view, 1200, 800)
+	tt.Advance(time.Second)
+	if !tt.Checked("首页") {
+		t.Fatal("home is not selected before opening Now Playing")
+	}
+	rev := a.viewChanges.Peek()
+	if err := tt.Click("打开正在播放"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.Checked("首页") {
+		t.Fatal("home stayed selected while opening Now Playing")
+	}
+	tt.Advance(time.Second)
+	if a.npT < 1 {
+		t.Fatal("Now Playing did not settle open")
+	}
+	if got := a.viewChanges.Peek(); got != rev {
+		t.Fatalf("opening refreshed the underlying view: revision %d → %d", rev, got)
+	}
+
+	before := tt.Stats()
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(time.Second)
+	if a.npT > 0 || !tt.Checked("首页") {
+		t.Fatal("closing did not restore the selected home page")
+	}
+	if got := a.viewChanges.Peek(); got != rev {
+		t.Fatalf("closing refreshed the underlying view: revision %d → %d", rev, got)
+	}
+	if made := tt.Stats().Made - before.Made; made != 0 {
+		t.Fatalf("closing created %d nodes, want 0", made)
+	}
 }
 
 // Escape during opening and another bar click during closing leave the new opening usable.

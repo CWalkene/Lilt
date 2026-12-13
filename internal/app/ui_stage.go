@@ -154,9 +154,8 @@ func (a *app) stage(tr *qqmusic.Track, accent style.Color) {
 			lines, _ := a.pl.Lyrics()
 			w, h := content.size.Width, content.size.Height
 			f := min(64, max(36, w*0.045))
-			dim, comment := a.quietPlayback(tr, lines, content.loaded)
 			if len(lines) == 0 {
-				quietUnder(ui.Column().Style(fullPlaybackLayer(), style.Align(style.Center), style.Justify(style.Center)), dim).
+				ui.Column().Style(fullPlaybackLayer(), style.Align(style.Center), style.Justify(style.Center)).
 					Children(func() {
 						if !content.loaded {
 							stageSkeleton(npShimmer(), f, w)
@@ -164,7 +163,6 @@ func (a *app) stage(tr *qqmusic.Track, accent style.Color) {
 						}
 						ui.Text("纯音乐，请欣赏").Style(style.FontSize(28), style.FontWeight(800), style.TextColor(white.Alpha(0.4)))
 					})
-				a.stageQuiet(dim, comment, f, w)
 				return
 			}
 			pos := ui.NewSignal(a.pl.Position())
@@ -182,12 +180,19 @@ func (a *app) stage(tr *qqmusic.Track, accent style.Color) {
 				}
 				at := a.pl.Position()
 				pos.Set(at)
-				if a.pl.Playing() && dim.Peek() < 0.98 && !c.WindowHidden().Peek() {
-					cancel = c.After(stageDelay(lines, lyrics.Index(lines, at), at, lead), tick)
+				if a.pl.Playing() && !c.WindowHidden().Peek() {
+					if delay := stageDelay(lines, lyrics.Index(lines, at), at, lead); delay > 0 {
+						cancel = c.After(delay, tick)
+					}
 				}
 			}
-			ui.Effect(func() { a.viewRevision(); c.WindowHidden().Get(); tick() })
-			ui.Watch(func() bool { return dim.Get() < 0.98 }, func(_, _ bool) { tick() })
+			type stageTickKey struct {
+				rev    uint64
+				hidden bool
+			}
+			ui.Watch(func() stageTickKey {
+				return stageTickKey{a.viewRevision(), c.WindowHidden().Get()}
+			}, func(_, _ stageTickKey) { tick() })
 			ui.OnCleanup(func() {
 				if cancel != nil {
 					cancel()
@@ -196,7 +201,7 @@ func (a *app) stage(tr *qqmusic.Track, accent style.Color) {
 			classic := &stageClassicCache{}
 			partita := &partitaLayoutCache{}
 			tilt := &tiltLayoutCache{}
-			quietUnder(ui.Box().Key("sung").Style(fullPlaybackLayer()).PassThrough(true), dim).Children(func() {
+			ui.Box().Key("sung").Style(fullPlaybackLayer()).PassThrough(true).Children(func() {
 				lineView := func(l *lyrics.Line, fade func() float32) {
 					switch content.layout {
 					case "partita":
@@ -238,34 +243,53 @@ func (a *app) stage(tr *qqmusic.Track, accent style.Color) {
 					})
 				})
 			})
-			a.stageQuiet(dim, comment, f, w)
 		})
 	})
 }
 
-// stageDelay samples quickly while a word arrives, more slowly as it drifts.
+// stageDelay samples moving words and interludes, and sleeps through still sections.
 func stageDelay(lines []lyrics.Line, cur int, pos, lead time.Duration) time.Duration {
+	const driftFrame = 100 * time.Millisecond
 	if cur < 0 {
-		return max(time.Millisecond, min(100*time.Millisecond, lines[0].At-pos))
+		return min(driftFrame, lines[0].At-pos)
 	}
-	next, drifting := time.Duration(-1), false
-	for i := max(cur-1, 0); i <= min(cur+1, len(lines)-1); i++ {
-		for _, w := range lines[i].Words {
-			start, end := w.Start-lead, max(w.End, w.Start+150*time.Millisecond)
-			switch {
-			case pos >= start && pos < max(start+700*time.Millisecond, end+900*time.Millisecond):
-				return time.Second / 60
-			case pos >= end && pos < end+5*time.Second:
-				drifting = true
-			case pos < start && (next < 0 || start-pos < next):
-				next = start - pos
+	var next time.Duration
+	wakeAt := func(at time.Duration) {
+		if delay := at - pos; delay > 0 && (next == 0 || delay < next) {
+			next = delay
+		}
+	}
+	if cur+1 < len(lines) {
+		wakeAt(lines[cur+1].At)
+		if lines[cur+1].At-lines[cur].End > 4*time.Second {
+			interludeAt := lines[cur].End + time.Second + time.Millisecond
+			if pos >= interludeAt {
+				wakeAt(pos + driftFrame)
+			} else {
+				wakeAt(interludeAt)
 			}
 		}
 	}
-	if !drifting && next > 0 {
-		return min(next, 250*time.Millisecond)
+	first := cur
+	if fadeEnd := lines[cur].At + 400*time.Millisecond; cur > 0 && pos < fadeEnd {
+		first--
+		wakeAt(min(fadeEnd, pos+time.Second/60))
 	}
-	return 100 * time.Millisecond
+	for i := first; i <= cur; i++ {
+		for _, w := range lines[i].Words {
+			start, end := w.Start-lead, max(w.End, w.Start+150*time.Millisecond)
+			settle := max(start+700*time.Millisecond, end+900*time.Millisecond)
+			switch {
+			case pos < start:
+				wakeAt(start)
+			case pos < settle:
+				wakeAt(min(settle, pos+time.Second/60))
+			case pos >= end && pos < end+5*time.Second:
+				wakeAt(min(end+5*time.Second, pos+driftFrame))
+			}
+		}
+	}
+	return next
 }
 
 func classicLine(cache *stageClassicCache, l *lyrics.Line, pos func() time.Duration, f, w, h float32,

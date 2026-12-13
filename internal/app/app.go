@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -23,8 +24,6 @@ const (
 	pageArtist
 	pageAlbum
 	pageUser
-	pagePodcast
-	pagePodcasts
 	pagePurchased
 	pageSettings
 	pageSongShelf
@@ -33,7 +32,7 @@ const (
 
 type route struct {
 	page pageKind
-	// id is the playlist, artist, album, user or podcast the page shows.
+	// id is the playlist, artist, album or user the page shows.
 	id int64
 	// query and kind are what a search page searched for.
 	query string
@@ -66,17 +65,23 @@ func (a *app) pageState() *pageScrollState {
 // on the main thread: by the views, and by goroutines through post.
 // sessionWrites owns the synchronized state of its persistence worker.
 type app struct {
-	viewChanges   *ui.Signal[uint64]
-	artChanges    *ui.Signal[uint64]
-	win           *mygo.Window
-	notch         *notch
-	desktopLyrics *desktopLyrics
-	taskbarLyrics *taskbarLyrics
-	thumbnailBar  thumbnailBar
-	tray          *mygo.Tray // the icon in the menu bar or notification area, while it shows
-	art           *artCache
-	pl            *player.Player
-	pal           palette
+	viewChanges     *ui.Signal[uint64]
+	artChanges      *ui.Signal[uint64]
+	commentsChanges *ui.Signal[uint64]
+	volumeChanges   *ui.Signal[float64]
+	win             *mygo.Window
+	mainHidden      bool
+	notch           *notch
+	desktopLyrics   *desktopLyrics
+	taskbarLyrics   *taskbarLyrics
+	thumbnailBar    thumbnailBar
+	tray            *mygo.Tray // the icon in the menu bar or notification area, while it shows
+	art             *artCache
+	pl              *player.Player
+	pal             palette
+
+	refreshWindowChrome func()
+	systemAppearance    mygo.ThemeSource
 
 	route   route
 	history []route
@@ -99,11 +104,6 @@ type app struct {
 	likedScroll    likedScrollState
 	toast          string   // a message to show once
 	picked         pickedUp // the song a login picked up, waiting to play
-
-	// The episodes the listener likes, and doesn't, as far as NetEase has
-	// answered, and those asked about: see ui_like.go.
-	likedPrograms, askedPrograms map[int64]bool
-	programLikeGen               map[int64]int
 
 	daily         []qqmusic.Track
 	dailySpin     spinState          // the record on the daily card
@@ -135,14 +135,13 @@ type app struct {
 	artistTab       int // what an artist's page lists: artistHot, artistLatest, artistAlbums or artistEvents
 	albums          map[int64]*albumData
 	users           map[int64]*userData
-	podcasts        map[int64]*podcastData
-	podcastTab      *podcastTab // the podcasts tab's lists
 	purchased       [2]*purchasedData
 	purchasedScroll [2]listScrollState
 	purchasedEpoch  int
 	purchasedWrites [2]purchasedCacheWriter
 	// Each page keeps its place when navigating or while Now Playing covers it.
 	pageStates map[route]*pageScrollState
+	pageLRU    visitedPageLRU
 	navScroll  *ui.ScrollState
 
 	mineCollapsed, savedCollapsed bool
@@ -208,14 +207,13 @@ type app struct {
 	npArt            *artwork      // the cover whose colors Now Playing shows
 	npCoverState     coverState    // the cover of Now Playing, as it is tilted and flicked
 	wallState        wallState     // the wall of the queue's covers, as it is dragged
-	quiet            quietState    // the quiet parts of the song playing, for its hot comments
-	captions         captionState  // the episode playing's captions, and the model that writes them
 	sig              playerSig
 	quitting         bool
 
 	settings                      settings
 	settingsWin                   *mygo.Window
 	settingsPane                  ui.Element
+	appearanceSlide               segmentSlide
 	cacheUsed                     int64  // the bytes the song cache takes, -1 until measured
 	cacheDirError                 string // a directory selection that could not be applied
 	cacheMoving                   bool
@@ -240,9 +238,22 @@ func (a *app) viewRevision() uint64 {
 }
 
 func (a *app) refreshView() {
+	if a.npView != nil {
+		a.npView.open.Set(a.nowPlaying)
+	}
+	if a.volumeChanges != nil && a.volumeChanges.Peek() != a.volume {
+		a.volumeChanges.Set(a.volume)
+	}
 	if a.viewChanges != nil {
 		a.viewChanges.Set(a.viewChanges.Peek() + 1)
 	}
+}
+
+func (a *app) volumeSignal() *ui.Signal[float64] {
+	if a.volumeChanges == nil {
+		a.volumeChanges = ui.NewSignal(a.volume)
+	}
+	return a.volumeChanges
 }
 
 func (a *app) artRevision() uint64 {
@@ -258,6 +269,19 @@ func (a *app) refreshArt() {
 	}
 }
 
+func (a *app) commentsRevision() uint64 {
+	if a.commentsChanges == nil {
+		a.commentsChanges = ui.NewSignal(uint64(0))
+	}
+	return a.commentsChanges.Get()
+}
+
+func (a *app) refreshComments() {
+	if a.commentsChanges != nil {
+		a.commentsChanges.Set(a.commentsChanges.Peek() + 1)
+	}
+}
+
 func (a *app) action(fn func()) func() {
 	return func() {
 		if a.cacheMoving {
@@ -265,6 +289,16 @@ func (a *app) action(fn func()) func() {
 		}
 		fn()
 		a.refreshView()
+	}
+}
+
+func (a *app) commentAction(fn func()) func() {
+	return func() {
+		if a.cacheMoving {
+			return
+		}
+		fn()
+		a.refreshComments()
 	}
 }
 
@@ -339,6 +373,31 @@ func (a *app) postArt(fn func()) {
 	})
 }
 
+// postComments runs fn on the main thread and refreshes comment bindings when
+// fn reports a state change, keeping background comment loads from rebuilding
+// the page covered by Now Playing.
+func (a *app) postComments(fn func() bool) {
+	apply := func() bool {
+		if !fn() {
+			return false
+		}
+		a.refreshComments()
+		return true
+	}
+	if a.postFn != nil {
+		a.postFn(func() { apply() })
+		return
+	}
+	if a.win == nil {
+		return
+	}
+	a.win.Update(func() {
+		if apply() {
+			invalidateWindow(a.win)
+		}
+	})
+}
+
 func (a *app) redraw() {
 	a.refreshView()
 	if a.win != nil {
@@ -371,6 +430,7 @@ var invalidateWindow = (*mygo.Window).Invalidate
 
 // Remember following before a hidden window can discard its scroll layout.
 func (a *app) suspendMainWindow() {
+	a.mainHidden = true
 	if a.lyricBrowseUntil.IsZero() {
 		a.lyricResume = true
 	}
@@ -380,6 +440,7 @@ func (a *app) suspendMainWindow() {
 // presenting the frame cached before minimization. Focus is also a resume
 // signal: Wayland does not consistently report iconified/restored states.
 func (a *app) resumeMainWindow() {
+	a.mainHidden = false
 	if a.win != nil {
 		if a.lyricBrowseUntil.IsZero() {
 			a.lyricResume = true
@@ -393,6 +454,9 @@ func (a *app) resumeMainWindow() {
 func (a *app) playerChanged() {
 	a.syncSongFans()
 	a.syncThumbnailBar()
+	if a.notch != nil {
+		a.notch.lyricRevision++
+	}
 	if a.desktopLyrics != nil {
 		a.desktopLyrics.revision++
 	}
@@ -401,7 +465,6 @@ func (a *app) playerChanged() {
 		a.taskbarLyrics.syncCoverWindow()
 	}
 	a.keepSession()
-	a.syncCaptions()
 	a.redraw()
 }
 
@@ -425,12 +488,8 @@ func (a *app) canHideOnClose() bool {
 	return runtime.GOOS == "darwin" || a.tray != nil
 }
 
-// Breeze can clip KDE's window decoration SVGs when GTK uses the theme's
-// fixed background size. Fit the images within MyGo's native buttons,
-// keeping the theme's icons and states as well as GTK's window actions.
-const linuxWindowButtonsCSS = `headerbar.mygo-window-controls button.titlebutton {
-	background-size: contain;
-}`
+// Linux styles the GTK window and returns a callback to refresh its style.
+var styleWindowChrome = func(*mygo.Window) func() { return nil }
 
 // Run runs the app until it quits.
 func Run() error {
@@ -440,9 +499,10 @@ func Run() error {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
-	// MyGo loads this sheet when GTK starts and reports any parse error.
-	mygo.Theme.SetGTKCSS(linuxWindowButtonsCSS)
 	moveOldData()
+	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+		migrateWindowStates(filepath.Join(dir, "window-state.json"))
+	}
 	a := &app{
 		homeLoading: true,
 		playlists:   map[int64]*qqmusic.Playlist{},
@@ -451,8 +511,6 @@ func Run() error {
 		artists:     map[int64]*artistData{},
 		albums:      map[int64]*albumData{},
 		users:       map[int64]*userData{},
-		podcasts:    map[int64]*podcastData{},
-		podcastTab:  &podcastTab{},
 		searches:    map[route]*searchData{},
 		lyricAt:     -1,
 		queueAt:     -1,
@@ -461,7 +519,8 @@ func Run() error {
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
 		a.startUpdateChecks()
-		a.settings.applyAppearance()
+		a.systemAppearance = watchSystemAppearance(a.systemAppearanceChanged)
+		a.applyAppearance()
 		a.npPane = a.lyricsPaneChosen()
 		// Before the window: on Windows it lays out its content as it is
 		// made, and the view asks the player what plays.
@@ -500,10 +559,11 @@ func Run() error {
 			BackgroundColor:      "light-dark(#fbfdfc, #101211)",
 			Content:              ui.View(a.view),
 		})
+		a.refreshWindowChrome = styleWindowChrome(a.win)
 		if runtime.GOOS == "windows" {
 			a.thumbnailBar.set = a.win.SetThumbBar
 			a.thumbnailBar.dark = taskbarUsesDarkTheme
-			a.thumbnailBar.offTheme = mygo.Theme.OnUpdated(a.syncThumbnailBar)
+			a.thumbnailBar.offTheme = mygo.Theme.OnUpdated(a.syncThumbnailTheme)
 			a.syncThumbnailBar()
 		}
 		if solidSidebar {
@@ -560,9 +620,7 @@ func Run() error {
 		a.settings.Volume = a.volume
 		a.settings.save()
 		a.saveSession()
-		if write := a.transcriptWrite(); write != nil {
-			write()
-		}
+		qqmusic.FlushLoudnessCache()
 	})
 	// Windows leaves an icon in the notification area after its app until
 	// the pointer passes over it.

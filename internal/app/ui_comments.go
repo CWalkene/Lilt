@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -10,24 +11,24 @@ import (
 	"lilt/internal/qqmusic"
 )
 
-// These load a page of a thread's comments, and like a comment or unlike
-// it, with NetEase; tests replace them.
+// Tests replace the request functions for loading and liking comments.
 var (
 	threadComments = qqmusic.ThreadComments
 	likeComment    = qqmusic.LikeComment
 )
 
-// commentState is the comments of the song or episode Now Playing shows:
-// the hot ones, and the latest, loaded a page at a time as they scroll.
+// commentState tracks the current song's hot and latest comments.
 type commentState struct {
 	track   int64
-	thread  string // whose comments they are, as NetEase names it
 	hot     []qqmusic.Comment
 	latest  []qqmusic.Comment
+	seen    map[int64]struct{}
+	offset  int
 	total   int
 	more    bool
 	loaded  bool
 	loading bool
+	pending bool // track switched while Now Playing is expanding; fetch once ready
 	err     string
 	scroll  *ui.ScrollState
 }
@@ -35,13 +36,26 @@ type commentState struct {
 // commentPage is how many comments a page loads.
 const commentPage = 30
 
+// deferCommentsFor binds comments state to tr without starting a network fetch,
+// invalidating any in-flight request from a previous track until commentsFor loads it.
+func (a *app) deferCommentsFor(tr *qqmusic.Track) *commentState {
+	cs := &a.comments
+	if cs.track != tr.ID {
+		*cs = commentState{track: tr.ID, pending: true}
+	}
+	return cs
+}
+
 // commentsFor makes the comments those of tr, loading their first page
 // once it changed: Now Playing does it as it shows, for the count on the
 // pane's tab.
 func (a *app) commentsFor(tr *qqmusic.Track) *commentState {
 	cs := &a.comments
 	if cs.track != tr.ID {
-		*cs = commentState{track: tr.ID, thread: tr.Thread()}
+		*cs = commentState{track: tr.ID}
+		a.loadComments()
+	} else if cs.pending {
+		cs.pending = false
 		a.loadComments()
 	}
 	return cs
@@ -53,34 +67,39 @@ func (a *app) loadComments() {
 	if cs.loading {
 		return
 	}
-	thread, offset := cs.thread, len(cs.latest)
+	track, offset := cs.track, max(cs.offset, len(cs.latest))
 	cs.loading, cs.err = true, ""
 	go func() {
-		page, err := threadComments(thread, offset, commentPage)
-		a.post(func() {
-			if cs.thread != thread {
-				return
+		page, err := threadComments(strconv.FormatInt(track, 10), offset, commentPage)
+		a.postComments(func() bool {
+			if cs.track != track {
+				return false
 			}
 			cs.loading = false
 			if err != nil {
 				cs.err = "评论加载失败"
-				return
+				return true
 			}
 			cs.loaded = true
 			if offset == 0 {
 				cs.hot = page.Hot
 			}
 			// New comments shift the pages: those already shown come again.
-			seen := make(map[int64]bool, len(cs.latest))
-			for _, cm := range cs.latest {
-				seen[cm.ID] = true
+			if cs.seen == nil {
+				cs.seen = make(map[int64]struct{}, len(cs.latest)+len(page.Latest))
+				for _, cm := range cs.latest {
+					cs.seen[cm.ID] = struct{}{}
+				}
 			}
 			for _, cm := range page.Latest {
-				if !seen[cm.ID] {
+				if _, seen := cs.seen[cm.ID]; !seen {
+					cs.seen[cm.ID] = struct{}{}
 					cs.latest = append(cs.latest, cm)
 				}
 			}
+			cs.offset = offset + len(page.Latest)
 			cs.total, cs.more = page.Total, page.More && len(page.Latest) > 0
+			return true
 		})
 	}()
 }
@@ -155,6 +174,7 @@ func (a *app) commentsPane(tr *qqmusic.Track) {
 	}
 	ui.DynamicOn(func() emptyState {
 		a.viewRevision()
+		a.commentsRevision()
 		if len(cs.hot) != 0 || len(cs.latest) != 0 {
 			return emptyState{hasRows: true}
 		}
@@ -173,7 +193,7 @@ func (a *app) commentsPane(tr *qqmusic.Track) {
 			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(14)).Children(func() {
 				if state.err != "" {
 					ui.Text(state.err).Style(style.FontSize(15), style.TextColor(white.Alpha(0.5)))
-					pillButton(iconComment, "重试", white.Alpha(0.14), white).OnClick(a.action(a.loadComments))
+					pillButton(iconComment, "重试", white.Alpha(0.14), white).OnClick(a.commentAction(a.loadComments))
 					return
 				}
 				ui.Icon(iconComment).Style(style.Width(40), style.Height(40), style.TextColor(white.Alpha(0.3)))
@@ -192,22 +212,22 @@ func (a *app) commentList(cs *commentState) {
 	row := func(cm qqmusic.Comment) { a.commentRow(&cm, now) }
 	ui.ScrollView().Key("comments").Style(style.Grow(1), style.Padding(4, 8, 48, 0)).TrackScroll(cs.scroll).Children(func() {
 		ui.Column().Style(style.Gap(2)).Children(func() {
-			ui.Show(func() bool { a.viewRevision(); return len(cs.hot) > 0 }, func() {
+			ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return len(cs.hot) > 0 }, func() {
 				commentHeading(func() string { return "精彩评论" })
-				ui.For(func() []qqmusic.Comment { a.viewRevision(); return cs.hot }, commentID, row)
+				ui.For(func() []qqmusic.Comment { a.viewRevision(); a.commentsRevision(); return cs.hot }, commentID, row)
 			})
-			commentHeading(func() string { a.viewRevision(); return "最新评论 " + count(cs.total) })
-			ui.For(func() []qqmusic.Comment { a.viewRevision(); return cs.latest }, commentID, row)
-			ui.Show(func() bool { a.viewRevision(); return cs.loading }, func() { commentSkeleton(npShimmer(), 2) })
+			commentHeading(func() string { a.viewRevision(); a.commentsRevision(); return "最新评论 " + count(cs.total) })
+			ui.For(func() []qqmusic.Comment { a.viewRevision(); a.commentsRevision(); return cs.latest }, commentID, row)
+			ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return cs.loading }, func() { commentSkeleton(npShimmer(), 2) })
 			foot := ui.Row().Key("foot").Style(style.Height(56), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Show(func() bool { a.viewRevision(); return cs.err != "" }, func() {
+				ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return cs.err != "" }, func() {
 					retry := ui.ButtonBase().Key("retry").Style(style.Padding(6, 14), style.Radius(999), style.Background(white.Alpha(0.1))).Label("重试")
 					retry.Children(func() {
 						ui.Text("加载失败，点按重试").Style(style.FontSize(12.5), style.TextColor(white.Alpha(0.7)))
 					})
-					retry.OnClick(a.action(a.loadComments))
+					retry.OnClick(a.commentAction(a.loadComments))
 				}, func() {
-					ui.Show(func() bool { a.viewRevision(); return !cs.loading && !cs.more }, func() {
+					ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return !cs.loading && !cs.more }, func() {
 						ui.Text("没有更多评论了").Style(style.FontSize(12), style.TextColor(white.Alpha(0.35)))
 					})
 				})
@@ -216,7 +236,7 @@ func (a *app) commentList(cs *commentState) {
 			ui.Watch(shown.Get, func(in, _ bool) {
 				if in && cs.more && !cs.loading && cs.err == "" {
 					a.loadComments()
-					a.refreshView()
+					a.refreshComments()
 				}
 			})
 		})
@@ -295,15 +315,15 @@ func (a *app) toggleCommentLike(id int64) {
 		return
 	}
 	cs := &a.comments
-	thread, like := cs.thread, true
+	track, like := cs.track, true
 	if cm := cs.find(id); cm != nil {
 		like = !cm.Liked
 	}
 	cs.setLiked(id, like)
 	go func() {
-		err := likeComment(thread, id, like)
+		err := likeComment(strconv.FormatInt(track, 10), id, like)
 		a.post(func() {
-			if err != nil && cs.thread == thread {
+			if err != nil && cs.track == track {
 				cs.setLiked(id, !like)
 				a.toast = "操作失败，请稍后再试"
 			}

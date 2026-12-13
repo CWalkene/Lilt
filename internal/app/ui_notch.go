@@ -37,8 +37,9 @@ type notch struct {
 	active     bool   // the app is active, when they go unseen over the menu bar
 	polling    bool   // a poll is due
 
-	viewRevision externalLyricsRevision
-	scrub        scrubState
+	viewRevision  externalLyricsRevision
+	lyricRevision uint64
+	scrub         scrubState
 }
 
 func (n *notch) refreshView() { n.viewRevision.refresh() }
@@ -379,8 +380,8 @@ func (n *notch) view() {
 	w := func() float32 { return max(0, width.Get()) }
 	h := func() float32 { return max(0, height.Get()) }
 	foot := func() float32 { return 10 + 18*open.Get() }
-	cx := func() float32 { revision.Get(); return n.winW / 2 }
-	housingHeight := func() float32 { revision.Get(); return n.h0 }
+	cx := ui.NewMemo(func() float32 { revision.Get(); return n.winW / 2 }).Get
+	housingHeight := ui.NewMemo(func() float32 { revision.Get(); return n.h0 }).Get
 	var shapeWidth, shapeHeight, shapeFoot, shapeFlare, shapeCenter float32
 	stage := ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 		if shapeWidth >= 1 && shapeHeight >= 1 {
@@ -468,14 +469,20 @@ func (n *notch) levels(tr *qqmusic.Track, w float32, height func() float32, coun
 			p.RepaintNext()
 		}
 	})
-	revision := n.viewRevision.signal()
-	ui.Effect(func() {
-		revision.Get()
+	type levelPresentation struct {
+		color          style.Color
+		playing, ready bool
+	}
+	ui.Watch(func() levelPresentation {
+		n.observeView()
 		a.artRevision()
-		color = radixPaper
+		snapshot := levelPresentation{radixPaper, a.pl.Playing(), a.pl.Ready()}
 		if art := a.art.get(qqmusic.Sized(tr.Album.PicURL, 96), artTint); art != nil && !art.failed {
-			color = art.tint.Mix(white, 0.35)
+			snapshot.color = art.tint.Mix(white, 0.35)
 		}
+		return snapshot
+	}, func(snapshot, _ levelPresentation) {
+		color = snapshot.color
 		el.Repaint()
 	})
 }
@@ -491,9 +498,8 @@ func (n *notch) expanded(tr *qqmusic.Track, open, left, housingHeight func() flo
 				ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true})).FocusRing(false).Label("打开正在播放")
 			n.artwork(cov, tr, 200, func() float32 { return 12 })
 			cov.OnClick(func() {
-				a.nowPlaying = true
 				a.showMain()
-				a.redraw()
+				a.setNowPlaying(true)
 			})
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Text(tr.Name).Style(style.FontSize(15), style.FontWeight(700), style.SingleLine(true))

@@ -22,6 +22,42 @@ func taskbarLyricsViewFixture() (*app, *taskbarLyrics) {
 	return a, d
 }
 
+// The first lyric after a prelude used to start completely outside the canvas until another update.
+func TestTaskbarLyricsFirstLineAfterPrelude(t *testing.T) {
+	a, d := taskbarLyricsViewFixture()
+	a.pl.Hold(time.Second - 100*time.Millisecond)
+	tt := ui.NewTester(d.view, 280, 42)
+	if taskbarFrameHasInk(tt.Image()) {
+		t.Fatal("showed lyrics before the first timestamp")
+	}
+
+	// Advance only the audio clock. The scheduled lyric boundary must wake the canvas.
+	before := tt.Stats().Painted
+	a.pl.Hold(time.Second)
+	for i := 0; i < 10 && tt.Stats().Painted == before; i++ {
+		tt.Frame()
+	}
+	if !taskbarFrameHasInk(tt.Image()) {
+		t.Fatal("first lyric was blank at its scheduled wakeup")
+	}
+}
+
+// An unrelated app update does not repaint the paused taskbar lyric canvas.
+func TestTaskbarLyricsIgnoreUnrelatedUpdates(t *testing.T) {
+	a, d := taskbarLyricsViewFixture()
+	a.pl.SetLyrics(lyrics.Build("", "", "[1000,3000]唱(1000,3000)"))
+	a.pl.Seek(2 * time.Second)
+	tt := ui.NewTester(d.view, 200, 42)
+	tt.Advance(time.Second)
+	before := tt.Stats().Painted
+	a.refreshView()
+	d.refreshView()
+	tt.Advance(0)
+	if tt.Stats().Painted != before {
+		t.Error("an unchanged taskbar lyric presentation repainted")
+	}
+}
+
 // Paused seeks move an overflowing timed sentence to the sung word and back without a stale scroll offset.
 func TestTaskbarLyricsPausedSeek(t *testing.T) {
 	a, d := taskbarLyricsViewFixture()

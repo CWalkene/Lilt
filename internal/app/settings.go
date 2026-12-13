@@ -81,9 +81,6 @@ type settings struct {
 	Normalize bool `json:"volumeBalance"`
 	// VolumeBalance selects how far QQ's measured loudness is lifted.
 	VolumeBalance string `json:"volumeBalanceMode,omitempty"`
-	// HotComments shows a song's hot comments in its quiet parts, in
-	// place of the lyrics (quietComment): the listener turns it on.
-	HotComments bool `json:"hotComments"`
 	// Fog is the old backdrop switch, kept for settings saved before the selector.
 	Fog bool `json:"fog"`
 	// BackdropStyle selects how Now Playing paints the cover behind it.
@@ -91,9 +88,6 @@ type settings struct {
 	// AppIcon is where the app's icon shows on macOS (appIcons); elsewhere
 	// it is always in the notification area.
 	AppIcon string `json:"appIcon"`
-	// Captions writes down episodes as they play, for their captions,
-	// once the listener has downloaded the model.
-	Captions bool `json:"captions"`
 	// CacheMB is how many megabytes the songs kept on disk may take; 0
 	// keeps none.
 	CacheMB int `json:"cacheMB"`
@@ -112,7 +106,7 @@ type settings struct {
 }
 
 func defaultSettings() settings {
-	return settings{NotchActivity: true, Quality: "exhigh", Appearance: "system", SidebarMaterial: "acrylic", Volume: 0.8, PlaybackFade: true, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, Captions: true}
+	return settings{NotchActivity: true, Quality: "exhigh", Appearance: "system", SidebarMaterial: "acrylic", Volume: 0.8, PlaybackFade: true, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048}
 }
 
 func (s settings) autoCheckUpdates() bool {
@@ -294,7 +288,12 @@ func (s settings) save() error {
 	if path == "" {
 		return nil
 	}
-	b, err := json.MarshalIndent(s, "", "  ")
+	return saveJSONFile(path, s)
+}
+
+// saveJSONFile replaces path only after the entire document has been written.
+func saveJSONFile(path string, value any) error {
+	b, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -302,7 +301,7 @@ func (s settings) save() error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "settings-*.tmp")
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+"-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -344,15 +343,42 @@ func (s settings) sidebarVibrancy() mygo.Vibrancy {
 	}
 }
 
-// applyAppearance makes the windows light, dark, or follow the system.
-func (s settings) applyAppearance() {
+func (s settings) appearanceSource() mygo.ThemeSource {
 	switch s.Appearance {
 	case "light":
-		mygo.Theme.SetSource(mygo.ThemeLight)
+		return mygo.ThemeLight
 	case "dark":
-		mygo.Theme.SetSource(mygo.ThemeDark)
+		return mygo.ThemeDark
 	default:
-		mygo.Theme.SetSource(mygo.ThemeSystem)
+		return mygo.ThemeSystem
+	}
+}
+
+// Linux can supply a system preference explicitly when GTK and the portal disagree.
+var watchSystemAppearance = func(func(mygo.ThemeSource)) mygo.ThemeSource { return mygo.ThemeSystem }
+
+var setThemeSource = mygo.Theme.SetSource
+
+func (a *app) applyAppearance() {
+	source := a.settings.appearanceSource()
+	if source == mygo.ThemeSystem && a.systemAppearance != "" {
+		source = a.systemAppearance
+	}
+	setThemeSource(source)
+	// GTK may already have the requested scheme, so setting it need not
+	// emit another theme notification after the Lilt appearance changes.
+	if a.refreshWindowChrome != nil {
+		a.refreshWindowChrome()
+	}
+}
+
+func (a *app) systemAppearanceChanged(source mygo.ThemeSource) {
+	if a.systemAppearance == source {
+		return
+	}
+	a.systemAppearance = source
+	if a.settings.appearanceSource() == mygo.ThemeSystem {
+		a.applyAppearance()
 	}
 }
 

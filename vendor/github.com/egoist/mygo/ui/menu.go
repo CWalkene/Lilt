@@ -596,12 +596,15 @@ func (el Element) menuTriggerWith(build func(m *Menu), drawn, button bool, open 
 	expands(el, t.open.Get)
 	// The pointer opens the menu as it goes down, and the item it is
 	// released on is chosen; a click, Enter and assistive technology's
-	// press toggle it.
+	// press toggle it. A finger taps it instead, as Android's views click
+	// as it lifts within the slop: one that goes on to swipe pans what
+	// scrolls around it and opens nothing.
 	el.OnClick(func() { t.toggle(true) })
 	x := e.x(id)
 	prev := x.onPointer
+	x.fingerPans = prev == nil || x.fingerPans
 	x.onPointer = func(ev PointerEvent) {
-		if ev.Kind == PointerPress && ev.Button == 0 && e.pressed == id {
+		if ev.Kind == PointerPress && ev.Button == 0 && e.pressed == id && !e.byFinger {
 			// The menu takes the press: no click follows its release.
 			e.pressed = 0
 			e.setState(id, statePressed, false)
@@ -683,7 +686,8 @@ func (t *menuTrigger) show(p Point, keys bool) {
 			}
 		}, nil)
 	})
-	if len(m.items) == 0 {
+	// m is nil when build held, reading an async value that has not landed.
+	if m == nil || len(m.items) == 0 {
 		follow.Dispose()
 		// Nothing to show: an Open the app set says so.
 		if t.open.Peek() {
@@ -742,6 +746,7 @@ func (t *menuTrigger) show(p Point, keys bool) {
 	// presses it.
 	dm.l = layer{flags: layerOutside | layerEscape}
 	if t.button {
+		dm.trigger = id
 		dm.l.anchor, dm.l.place = id, Placement{Offset: 4}
 		if o := t.opts; o != nil {
 			dm.l.place = o.Placement
@@ -809,7 +814,7 @@ func (t *menuTrigger) close() {
 // its items, and menuHiStyle of the item highlighted.
 func menuStyle() style.Attr {
 	return style.Of(
-		style.Padding(4), style.Radius(8), style.MinWidth(160), style.Overflow(style.Scroll),
+		style.Padding(4), themedRadius(8), style.MinWidth(160), style.Overflow(style.Scroll),
 		style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
 		style.Shadow(style.BoxShadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, 0.16)}),
 	)
@@ -820,7 +825,7 @@ func menuStyle() style.Attr {
 // leave it near 2:1 on the panel.
 func menuRowStyle() style.Attr {
 	return style.Of(
-		style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Padding(4, 8), style.MinHeight(24), style.Radius(5),
+		style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(8), style.Padding(4, 8), style.MinHeight(24), themedRadius(5),
 	)
 }
 
@@ -862,6 +867,9 @@ type drawnMenu struct {
 	// reads expanded by; name is a submenu's, its item's label.
 	subAt   *Signal[int]
 	name    string
+	// trigger is the menu button a root menu opened from, which names
+	// it when it has no name of its own, as ARIA's menu button pattern.
+	trigger nodeID
 	typed   string
 	typedAt time.Time
 	// sel follows hi for the rows. made are the nodes of the items' rows
@@ -929,6 +937,14 @@ func (dm *drawnMenu) build() {
 		panel.Access(func(n *platform.AccessNode) {
 			if n.Label == "" {
 				n.Label = name
+			}
+		})
+	} else if t := dm.trigger; t != 0 {
+		// A menu button's menu is named by the button.
+		e, gen := dm.c.e, dm.c.e.n(t).gen
+		panel.Access(func(n *platform.AccessNode) {
+			if n.Label == "" && e.n(t).gen == gen {
+				n.Label = e.accessName(t)
 			}
 		})
 	}

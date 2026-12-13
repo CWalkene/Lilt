@@ -122,7 +122,7 @@ func mediaFeedback(b ui.Element, color style.Color) ui.Element {
 // tint stays visible. Playback state colors stay on their icons.
 func playerFeedback(b ui.Element, color style.Color, surface buttonSurface) ui.Element {
 	c := ui.Current()
-	dark := surface != playerLightSurface && c.Theme().Dark
+	dark := surface != playerLightSurface && ui.Untrack(func() bool { return c.Theme().Dark })
 	hoverFill, pressFill := radixInk.Alpha(0.07), radixInk.Alpha(0.11)
 	if dark {
 		hoverFill, pressFill = radixWhite(2), radixWhite(3)
@@ -188,13 +188,25 @@ func pillButton(icon *ui.SVG, label string, bg, fg style.Color) ui.Element {
 	return b
 }
 
+// coverBitmap subscribes a mounted cover view to its sized URL only so
+// completing one cover does not fan out across every other mounted cover.
+func (a *app) coverBitmap(url string, px int) *ui.Memo[*ui.Bitmap] {
+	sized := qqmusic.Sized(url, px)
+	if sized == "" {
+		return ui.NewMemo(func() *ui.Bitmap { return nil })
+	}
+	rev, release := a.art.watchURL(sized)
+	ui.OnCleanup(release)
+	return ui.NewMemo(func() *ui.Bitmap {
+		rev.Get()
+		return bitmap(a.art.get(sized, artCover))
+	})
+}
+
 // cover shows an artwork, or a placeholder of the same size while it loads.
 func (a *app) cover(url string, px int, size, radius float32) ui.Element {
 	p := a.pal
-	bmp := ui.NewMemo(func() *ui.Bitmap {
-		a.artRevision()
-		return bitmap(a.art.get(qqmusic.Sized(url, px), artCover))
-	})
+	bmp := a.coverBitmap(url, px)
 	in := ui.AnimateTo(func() float32 {
 		if bmp.Get() == nil {
 			return 0
@@ -244,7 +256,7 @@ func artIn(_ ui.Element, bmp *ui.Bitmap) float32 {
 
 // artImage fills its parent with bmp, its corners rounded by radius, as
 // far faded in as in.
-func artImage(bmp *ui.Bitmap, radius, in float32) {
+func artImage[R style.CornersValue](bmp *ui.Bitmap, radius R, in float32) {
 	if bmp == nil || in <= 0 {
 		return
 	}

@@ -137,10 +137,16 @@ func (a *app) wallSong(tr *qqmusic.Track, art *artwork, top, h float32) {
 		size := h - 48
 		fly := ui.Box().Key("wall-cover-morph").Style(s.Width(size), s.Height(size))
 		a.npMorph(fly).Children(func() {
-			cov := ui.Box().Key(coverKey{tr.ID, 0}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(func() float32 { return a.npRadius(c, 16, size) }),
-				s.Overflow(s.Clip), s.Background(white.Alpha(0.08)), s.Shadow(s.BoxShadow{Y: 24, Blur: 50, Spread: -12, Color: radixInk.Alpha(0.55)}))
+			radius := ui.NewMemo(func() float32 { return a.npRadius(c, 16, size) })
+			bmp := bitmap(art)
+			cov := ui.Box().Key(coverKey{tr.ID, 0}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius.Get),
+				s.Shadow(s.BoxShadow{Y: 24, Blur: 50, Spread: -12, Color: radixInk.Alpha(0.55)}))
+			in := artIn(cov, bmp)
+			if in < 1 {
+				cov.Style(s.Background(white.Alpha(0.08)))
+			}
 			a.npBreathe(cov, func() float32 { a.viewRevision(); return lerp(0.92, 1, b2f(pl.Playing())) })
-			cov.Children(func() { artImage(bitmap(art), 0, artIn(cov, bitmap(art))) })
+			cov.Children(func() { artImage(bmp, radius.Get, in) })
 		})
 		a.npRise(ui.Column().Style(s.Width(440), s.Shrink(1), s.MinWidth(0), s.Gap(4)), 1).Children(func() {
 			ui.DynamicOn(func() string { a.viewRevision(); return pl.Radio() }, func(radio string) {
@@ -260,11 +266,10 @@ func (a *app) wallGrid(y, w, h, top, foot, frost float32, queue []qqmusic.Track)
 			}
 			return -1
 		}
-		// OnPointerMove reports coordinates before poses, so map through the
-		// actual plane, including the entrance and Now Playing transforms.
+		// Map from the wall to the plane, whose scroll and drag offsets
+		// move the covers within the wall.
 		active.OnPointerMove(func(x, y float32) {
-			box := active.LayoutBounds()
-			px, py, ok := plane.WindowToLocal(box.X+x, box.Y+y)
+			px, py, ok := plane.WindowToLocal(active.LocalToWindow(x, y))
 			if !ok {
 				hover.Set(-1)
 				return
@@ -302,7 +307,21 @@ func (a *app) wallGrid(y, w, h, top, foot, frost float32, queue []qqmusic.Track)
 			}))
 		// Widen the retained range by the sway so a tile can move into
 		// view without needing to mount midway through that animation.
-		type visibleRows struct{ first, last int }
+		type visibleRange struct{ first, last int }
+		rows := ui.NewMemo(func() visibleRange {
+			y := position().Y
+			return visibleRange{
+				max(0, int(math.Floor(float64((-y+frost*0.1)/wallPitch)))),
+				min(l.rows-1, int(math.Floor(float64((h-y)/wallPitch)))),
+			}
+		})
+		columns := ui.NewMemo(func() visibleRange {
+			x := position().X
+			return visibleRange{
+				max(0, int(math.Floor(float64((-x-wallSway)/wallPitch)))),
+				min(l.cols-1, int(math.Floor(float64((w-x+wallSway)/wallPitch)))),
+			}
+		})
 		now := ui.NewSignal(c.Now())
 		var stop func()
 		var swayTick func()
@@ -328,11 +347,7 @@ func (a *app) wallGrid(y, w, h, top, foot, frost float32, queue []qqmusic.Track)
 		})
 		plane.Children(func() {
 			rowNumbers := func() []int {
-				pos := position()
-				v := visibleRows{
-					max(0, int(math.Floor(float64((-pos.Y+frost*0.1)/wallPitch)))),
-					min(l.rows-1, int(math.Floor(float64((h-pos.Y)/wallPitch)))),
-				}
+				v := rows.Get()
 				rows := make([]int, 0, max(0, v.last-v.first+1))
 				for i := v.first; i <= v.last; i++ {
 					rows = append(rows, i)
@@ -353,11 +368,10 @@ func (a *app) wallGrid(y, w, h, top, foot, frost float32, queue []qqmusic.Track)
 				ui.OnCleanup(func() { delete(rowOffsets, r) })
 				row.Children(func() {
 					ui.For(func() []int {
-						pos := position()
-						c0 := max(0, int(math.Floor(float64((-pos.X-wallSway)/wallPitch))))
-						c1 := min(l.cols-1, int(math.Floor(float64((w-pos.X+wallSway)/wallPitch))))
+						v := columns.Get()
+						c0, c1 := v.first, min(v.last, len(queue)-1-r*l.cols)
 						cols := make([]int, 0, max(0, c1-c0+1))
-						for col := c0; col <= c1 && r*l.cols+col < len(queue); col++ {
+						for col := c0; col <= c1; col++ {
 							cols = append(cols, col)
 						}
 						return cols
