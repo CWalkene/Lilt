@@ -316,7 +316,30 @@ func TestQuietHoverLyrics(t *testing.T) {
 	}
 }
 
-// The sidebar capsule moves between items and fades on leave over solid, mica and acrylic.
+func TestQuietHoverSearchHistory(t *testing.T) {
+	a := newTestApp()
+	a.route.page = pageSearch
+	a.settings.SearchHistory = []string{"recent-a", "recent-b"}
+	a.hotSearches.items = []qqmusic.HotSearchItem{{Query: "hot-a"}, {Query: "hot-b"}}
+	tt := ui.NewTester(func() {
+		a.pal = paletteFor(ui.Current().Theme())
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(a.pal.sidebar)).Children(a.searchHistory)
+	}, 1100, 500)
+	defer tt.Close()
+	tt.Frame()
+	rest := tt.Image()
+	for _, prefix := range []string{"recent", "hot"} {
+		from := find(t, tt, prefix+"-a")
+		to := find(t, tt, prefix+"-b")
+		tt.MoveTo(ui.Point{X: from.X + 30, Y: from.Y + from.H/2})
+		assertHoverShown(t, tt, rest, from)
+		tt.MoveTo(ui.Point{X: to.X + 30, Y: to.Y + to.H/2})
+		assertHoverHidden(t, tt, rest, from)
+		assertHoverShown(t, tt, rest, to)
+	}
+}
+
+// The sidebar highlights items immediately over solid, mica and acrylic.
 func TestQuietHoverSidebarGlide(t *testing.T) {
 	for _, material := range []string{"solid", "mica", "acrylic"} {
 		t.Run(material, func(t *testing.T) {
@@ -343,9 +366,9 @@ func TestQuietHoverSidebarGlide(t *testing.T) {
 			if !ok {
 				t.Fatal("home sidebar item missing")
 			}
-			daily, ok := tt.Find("每日推荐")
+			search, ok := tt.Find("搜索")
 			if !ok {
-				t.Fatal("daily sidebar item missing")
+				t.Fatal("search sidebar item missing")
 			}
 			radio, ok := tt.Find("电台")
 			if !ok {
@@ -353,25 +376,19 @@ func TestQuietHoverSidebarGlide(t *testing.T) {
 			}
 			rest := tt.Image()
 			homeEdgeX, homeEdgeY := int(home.X+4), int(home.Y+home.H/2)
-			dailyEdgeX, dailyEdgeY := int(daily.X+4), int(daily.Y+daily.H/2)
+			searchEdgeX, searchEdgeY := int(search.X+4), int(search.Y+search.H/2)
 			radioEdgeX, radioEdgeY := int(radio.X+4), int(radio.Y+radio.H/2)
-			bg := rest.RGBAAt(dailyEdgeX, dailyEdgeY)
+			bg := rest.RGBAAt(searchEdgeX, searchEdgeY)
 			if rest.RGBAAt(homeEdgeX, homeEdgeY) == bg {
 				t.Fatalf("selected sidebar item did not stand out from background (%s)", material)
 			}
 
-			tt.MoveTo(ui.Point{X: daily.X + 30, Y: daily.Y + daily.H/2})
-			tt.Advance(300 * time.Millisecond)
-			onDaily := tt.Image()
-			if onDaily.RGBAAt(dailyEdgeX, dailyEdgeY) == bg {
-				t.Fatalf("glide capsule did not appear on hovered sidebar item (%s)", material)
-			}
-			if onDaily.RGBAAt(radioEdgeX, radioEdgeY) != bg {
-				t.Fatalf("glide capsule unexpectedly lit another sidebar item (%s)", material)
-			}
+			tt.MoveTo(ui.Point{X: search.X + 30, Y: search.Y + search.H/2})
+			assertHoverShown(t, tt, rest, search)
+			assertHoverHidden(t, tt, rest, radio)
 
 			tt.MoveTo(ui.Point{X: radio.X + 30, Y: radio.Y + radio.H/2})
-			assertHoverHidden(t, tt, rest, daily)
+			assertHoverHidden(t, tt, rest, search)
 			assertHoverShown(t, tt, rest, radio)
 
 			tt.MoveTo(ui.Point{X: 2, Y: 2})

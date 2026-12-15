@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,9 +29,13 @@ func TestMineMatches(t *testing.T) {
 		{ID: 1, Name: "春日影", Artists: mygo, Album: qqmusic.Album{Name: "迷跡波"}},
 	}}
 	lists := []*qqmusic.Playlist{liked, other}
+	liked.ID, liked.Name, other.ID, other.Name = 10, "喜欢", 11, "练习"
+	if got := mineMatches(lists, "春日影").sources[1]; !slices.Equal(got, []playlistSource{{10, "喜欢"}, {11, "练习"}}) {
+		t.Fatalf("sources %v", got)
+	}
 	ids := func(q string) []int64 {
 		var out []int64
-		for _, tr := range mineMatches(lists, q) {
+		for _, tr := range mineMatches(lists, q).songs {
 			out = append(out, tr.ID)
 		}
 		return out
@@ -60,16 +65,16 @@ func TestSearchMine(t *testing.T) {
 		asked <- id
 		return &qqmusic.Playlist{ID: id}, nil
 	}
-	searchResults = func(string, qqmusic.SearchType, int, int) (qqmusic.SearchResult, error) {
+	searchResults = func(context.Context, string, qqmusic.SearchType, int, int, qqmusic.SearchSource) (qqmusic.SearchResult, error) {
 		return qqmusic.SearchResult{}, nil
 	}
-	defer func() { mineDetail, searchResults = qqmusic.PlaylistDetail, qqmusic.SearchPage }()
+	defer func() { mineDetail, searchResults = qqmusic.PlaylistDetail, qqmusic.SearchPageContext }()
 
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.profile = &qqmusic.Profile{UserID: 1, Nickname: "灯"}
 	a.mine = []qqmusic.Playlist{{ID: 10, Name: "我喜欢", SpecialType: 5}, {ID: 11, Name: "练习曲"}}
-	a.playlists[10] = &qqmusic.Playlist{ID: 10, Tracks: []qqmusic.Track{
+	a.playlists[10] = &qqmusic.Playlist{ID: 10, Name: "我喜欢", Tracks: []qqmusic.Track{
 		{ID: 1, Name: "春日影", Artists: []qqmusic.Artist{{Name: "MyGO!!!!!"}}, Duration: 200000},
 		{ID: 2, Name: "Ether", Artists: []qqmusic.Artist{{Name: "Ave Mujica"}}, Duration: 200000},
 		{ID: 3, Name: "碧天伴走", Artists: []qqmusic.Artist{{Name: "MyGO!!!!!"}}, Duration: 200000},
@@ -108,8 +113,81 @@ func TestSearchMine(t *testing.T) {
 	for _, tr := range a.pl.Queue() {
 		queue = append(queue, tr.ID)
 	}
-	if cur := a.pl.Current(); cur == nil || cur.ID != 3 || !slices.Equal(queue, []int64{1, 3, 4}) {
+	if cur := a.pl.Current(); cur == nil || cur.ID != 3 || !slices.Equal(queue, []int64{3}) {
 		t.Fatalf("playing %+v of %v", cur, queue)
+	}
+	if err := tt.Click("我喜欢"); err != nil {
+		t.Fatal(err)
+	}
+	if a.route.page != pagePlaylist || a.route.id != 10 {
+		t.Fatalf("source opened %+v", a.route)
+	}
+}
+
+// A second query used to fetch the same missing playlists again before the first reply landed.
+func TestSearchMineSharesLoads(t *testing.T) {
+	a := newTestApp()
+	a.profile = &qqmusic.Profile{UserID: 1}
+	a.mine = []qqmusic.Playlist{{ID: 10}, {ID: 11}}
+	posts := make(chan func(), 2)
+	a.postFn = func(fn func()) { posts <- fn }
+	old := mineDetail
+	defer func() { mineDetail = old }()
+	var calls atomic.Int32
+	release := make(chan struct{})
+	mineDetail = func(id int64) (*qqmusic.Playlist, error) {
+		calls.Add(1)
+		<-release
+		return &qqmusic.Playlist{ID: id, Tracks: []qqmusic.Track{{ID: id, Name: map[int64]string{10: "春", 11: "夏"}[id]}}}, nil
+	}
+	first := route{page: pageSearch, query: "春", kind: searchMine}
+	second := route{page: pageSearch, query: "夏", kind: searchMine}
+	a.loadSearch(first, false)
+	a.loadSearch(second, false)
+	close(release)
+	for range 2 {
+		wait(t, posts, "local search")()
+	}
+	if calls.Load() != 2 || len(a.mineLoads) != 0 {
+		t.Fatalf("got %d reads, %d pending", calls.Load(), len(a.mineLoads))
+	}
+	for r, id := range map[route]int64{first: 10, second: 11} {
+		if songs := a.searches[r].res.Songs; len(songs) != 1 || songs[0].ID != id {
+			t.Fatalf("query %q matched %+v", r.query, songs)
+		}
+	}
+}
+
+// Back used to clamp the overview scroll position while the local rows were being refreshed.
+func TestSearchOverviewBackWithLocalResults(t *testing.T) {
+	a := catalogApp()
+	a.profile = &qqmusic.Profile{UserID: 1}
+	pl := qqmusic.Playlist{ID: 50, Name: "练习", Tracks: []qqmusic.Track{
+		{ID: 100, Name: "MyGO 一"}, {ID: 101, Name: "MyGO 二"}, {ID: 102, Name: "MyGO 三"},
+	}}
+	a.mine = []qqmusic.Playlist{pl}
+	a.playlists[pl.ID] = &pl
+	posts := make(chan func(), 2)
+	a.postFn = func(fn func()) { posts <- fn }
+	a.switchRoot(route{page: pageSearch, query: "MyGO"})
+	wait(t, posts, "local results")()
+	tt := ui.NewTester(a.view, 1200, 680)
+	defer tt.Close()
+	tt.Frame()
+	tt.Scroll(ui.Point{X: 760, Y: 388}, 0, 1800)
+	tt.Advance(time.Second)
+	tt.Frame()
+	y := a.pageState().scroll.Y()
+	if y <= 0 {
+		t.Fatal("overview did not scroll")
+	}
+	a.open(route{page: pagePlaylist, id: pl.ID})
+	tt.Frame()
+	clickNavigation(t, tt, "返回")
+	wait(t, posts, "local refresh")()
+	tt.Frame()
+	if got := a.pageState().scroll.Y(); got != y {
+		t.Fatalf("overview scroll changed from %v to %v", y, got)
 	}
 }
 
@@ -236,14 +314,10 @@ type sourceSearchRequest struct {
 
 // Filtering unusable rows must not move pagination off its upstream boundary or switch the chosen backend.
 func TestSearchPaginationPinsSourceAndOffset(t *testing.T) {
-	oldSearch, oldFrom := searchResults, searchResultsFrom
-	t.Cleanup(func() { searchResults, searchResultsFrom = oldSearch, oldFrom })
+	oldSearch := searchResults
+	t.Cleanup(func() { searchResults = oldSearch })
 	called := make(chan sourceSearchRequest, 4)
-	searchResults = func(q string, kind qqmusic.SearchType, limit, offset int) (qqmusic.SearchResult, error) {
-		called <- sourceSearchRequest{q, kind, limit, offset, qqmusic.SearchAuto}
-		return qqmusic.SearchResult{}, errors.New("offline")
-	}
-	searchResultsFrom = func(q string, kind qqmusic.SearchType, limit, offset int, source qqmusic.SearchSource) (qqmusic.SearchResult, error) {
+	searchResults = func(_ context.Context, q string, kind qqmusic.SearchType, limit, offset int, source qqmusic.SearchSource) (qqmusic.SearchResult, error) {
 		called <- sourceSearchRequest{q, kind, limit, offset, source}
 		return qqmusic.SearchResult{}, errors.New("offline")
 	}
@@ -406,5 +480,13 @@ func TestSuggestionMIDIdentity(t *testing.T) {
 	tt.Frame()
 	if got := wait(t, queries, "chosen song search"); got.query != "春日影" {
 		t.Fatalf("searched %q", got.query)
+	}
+	d := a.searches[a.route]
+	if songs := d.displaySongs(); len(songs) != 0 {
+		t.Fatalf("MID-only candidate exposed as playable: %+v", songs)
+	}
+	d.finishPage(qqmusic.SearchResult{Songs: []qqmusic.Track{{ID: 1, MID: "first"}, {ID: 2, MID: "second"}}}, nil)
+	if songs := d.displaySongs(); len(songs) != 2 || songs[0].ID != 2 || songs[1].ID != 1 {
+		t.Fatalf("resolved selection lost or duplicated: %+v", songs)
 	}
 }

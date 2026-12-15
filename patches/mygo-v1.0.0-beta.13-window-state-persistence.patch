@@ -1,5 +1,5 @@
 diff --git a/window.go b/window.go
-index e38ca95..bfcf016 100644
+index 15f0d86..e61dc28 100644
 --- a/window.go
 +++ b/window.go
 @@ -258,6 +258,7 @@ type WindowOptions struct {
@@ -37,7 +37,7 @@ index e38ca95..bfcf016 100644
  	// devSlot is the place, from 1, of a window without a stateKey in
  	// what mygo dev keeps of the windows (restoreDevWindow), 0 for none.
  	// Main thread only.
-@@ -1039,7 +1041,7 @@ func (w *Window) Destroy() { onMain(w.destroy) }
+@@ -1065,7 +1067,7 @@ func (w *Window) Destroy() { onMain(w.destroy) }
  
  func (w *Window) destroy() {
  	if n := w.native; n != nil {
@@ -46,7 +46,7 @@ index e38ca95..bfcf016 100644
  		n.Close()
  		// Backends report Closed synchronously, but be defensive.
  		(&windowHandler{w}).Closed()
-@@ -1117,6 +1119,9 @@ func (w *Window) Hide() {
+@@ -1143,6 +1145,9 @@ func (w *Window) Hide() {
  		if w.native == nil || !w.native.IsVisible() {
  			return
  		}
@@ -56,7 +56,7 @@ index e38ca95..bfcf016 100644
  		w.native.Hide()
  		fire(&w.onHide)
  	})
-@@ -2412,7 +2417,7 @@ func (h *windowHandler) ShouldClose() bool {
+@@ -2441,7 +2446,7 @@ func (h *windowHandler) ShouldClose() bool {
  	e := &CloseEvent{Window: h.w}
  	fire1(&h.w.onClose, e)
  	if !e.prevented {
@@ -65,7 +65,7 @@ index e38ca95..bfcf016 100644
  	}
  	return !e.prevented
  }
-@@ -2510,9 +2515,16 @@ func (h *windowHandler) ThumbButtonClicked(id int) {
+@@ -2539,9 +2544,16 @@ func (h *windowHandler) ThumbButtonClicked(id int) {
  	}
  }
  
@@ -192,3 +192,69 @@ index 6829637..2f62db8 100644
 +func (w *Window) SaveStateOnSettle() {}
 +
 +func (w *Window) saveState() {}
+diff --git a/window_state_settle_test.go b/window_state_settle_test.go
+new file mode 100644
+index 0000000..d51d75e
+--- /dev/null
++++ b/window_state_settle_test.go
+@@ -0,0 +1,60 @@
++//go:build !js
++
++package mygo
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/internal/platform"
++)
++
++// A requested save persists updated bounds once they settle, even if the window never closes.
++func TestWindowStateSavesOnSettlement(t *testing.T) {
++	previousStates, previousStore := windowStates, App.windowStateStore()
++	t.Cleanup(func() {
++		windowStates = previousStates
++		App.SetWindowStateStore(previousStore)
++	})
++	windowStates.loaded, windowStates.dirty, windowStates.cleared = false, false, false
++	store := &settleStateStore{}
++	App.SetWindowStateStore(store)
++
++	native := &settleStateWindow{bounds: platform.Rect{X: 100, Y: 200, Width: 760, Height: 120}}
++	w := &Window{stateKey: "desktop-lyrics", native: native}
++	w.settleState()
++	if store.states != nil {
++		t.Fatal("capturing settled bounds saved without a request")
++	}
++
++	native.bounds.X, native.bounds.Y, native.bounds.Width = 150, 250, 900
++	w.stateSavePending = true
++	w.settleState()
++	want := WindowState{X: 150, Y: 250, Width: 900, Height: 120}
++	if got := store.states[w.stateKey]; got != want {
++		t.Fatalf("saved state = %+v, want %+v", got, want)
++	}
++
++	native.bounds.Height = 140
++	w.settleState()
++	if got := store.states[w.stateKey]; got != want {
++		t.Fatalf("the next unrequested capture overwrote saved state: %+v", got)
++	}
++}
++
++type settleStateWindow struct {
++	platform.Window
++	bounds platform.Rect
++}
++
++func (w *settleStateWindow) Bounds() platform.Rect { return w.bounds }
++func (*settleStateWindow) IsMinimized() bool       { return false }
++func (*settleStateWindow) IsMaximized() bool       { return false }
++func (*settleStateWindow) IsFullScreen() bool      { return false }
++
++type settleStateStore struct{ states map[string]WindowState }
++
++func (*settleStateStore) LoadWindowStates() (map[string]WindowState, error) { return nil, nil }
++func (s *settleStateStore) SaveWindowStates(states map[string]WindowState) error {
++	s.states = states
++	return nil
++}

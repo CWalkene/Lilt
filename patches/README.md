@@ -1,6 +1,6 @@
 # 本地依赖补丁
 
-仓库中的 `vendor/` 已包含 [MyGo v1.0.0-beta.12](https://github.com/egoist/mygo/releases/tag/v1.0.0-beta.12) 的 9 份补丁和 FLAC v1.0.14 的 1 份补丁。正常构建无需重复应用。
+仓库中的 `vendor/` 已包含 [MyGo v1.0.0-beta.13](https://github.com/egoist/mygo/releases/tag/v1.0.0-beta.13) 的 8 份补丁和 FLAC v1.0.14 的 1 份补丁。正常构建无需重复应用。
 
 ## 校验与重建
 
@@ -19,15 +19,14 @@ go run ./scripts/vendor-patches apply   # 重建整个 vendor，应用补丁并�
 
 | 补丁 | 用途 |
 | --- | --- |
-| `mygo-v1.0.0-beta.12-bitmap-source.patch` | 位图首次解码返回可复用的原始图像，供封面取色及背景生成使用；保留 EXIF 显示方向和压缩数据恢复，避免重复解码。 |
-| `mygo-v1.0.0-beta.12-window-state-persistence.patch` | 合并窗口停稳、隐藏及最小化时的窗口状态保存，并保留可恢复的最大化状态。 |
-| `mygo-v1.0.0-beta.12-radix-color-swatches.patch` | ColorPicker / ColorWell 内置色块使用 Radix Colors 第 9 阶与黑色端点，保留自选色及透明度。 |
-| `mygo-v1.0.0-beta.12-linux-layer-drag.patch` | 以 GTK 4 提供的显示器逻辑坐标约束面板拖动，并在显示器几何变化后通知应用。 |
-| `mygo-v1.0.0-beta.12-macos-dev-icon.patch` | 开发包优先选择 `macos.icon` 的 `-dev` 图标，读取和缓存 ICNS，并监听文件或资产目录变化。 |
-| `mygo-v1.0.0-beta.12-windows-acrylic-flyout.patch` | 为支持系统背板的亚克力弹层保留隐藏的窗口标题框架，恢复 Windows DWM 的桌面模糊。 |
-| `mygo-v1.0.0-beta.12-desktop-audio.patch` | 保留原采样率、可选预热、尾音排空及重开、ALSA 回退、暂停旧曲隔离、终止性 Shutdown 和 WSOLA 输出率步进。 |
-| `mygo-v1.0.0-beta.12-render-resource-lifetime.patch` | 跨开关复用闲置遮罩，为固定坐标裁剪保留可复用尺寸，并让 D3D11、GL、Metal 和 Vulkan 清理退场的临时纹理及离屏层。 |
-| `mygo-v1.0.0-beta.12-retained-text-layout.patch` | 导出 `ui.TextLayout` 类型别名，供外部歌词缓存整行布局。逐字着色使用上游 `Painter.TextColored`。 |
+| `mygo-v1.0.0-beta.13-radix-color-swatches.patch` | ColorPicker / ColorWell 内置色块使用 Radix Colors 第 9 阶与黑色端点，保留自选色及透明度。 |
+| `mygo-v1.0.0-beta.13-linux-layer-drag.patch` | 以 GTK 4 提供的显示器逻辑坐标约束面板拖动，并在显示器几何变化后通知应用。 |
+| `mygo-v1.0.0-beta.13-linux-layer-state.patch` | 忽略 Wayland 面板的模拟全屏状态以恢复位置和宽度，鼠标穿透状态改变时请求一帧以提交输入区域。 |
+| `mygo-v1.0.0-beta.13-bitmap-source.patch` | 位图首次解码返回可复用的原始图像，供封面取色及背景生成使用，保留 EXIF 显示方向和压缩数据恢复。 |
+| `mygo-v1.0.0-beta.13-window-state-persistence.patch` | 合并窗口停稳、隐藏及最小化时的窗口状态保存，并保留可恢复的最大化状态。 |
+| `mygo-v1.0.0-beta.13-windows-window.patch` | 按 `THBN_CLICKED` 识别任务栏缩略图按钮点击，兼容非零 `lParam`（[Lilt #12](https://github.com/Amamiya23/Lilt/issues/12)）。 |
+| `mygo-v1.0.0-beta.13-desktop-audio.patch` | 保留原采样率、可选预热、尾音排空及重开、ALSA 回退、暂停旧曲隔离、终止性 Shutdown 和 WSOLA 输出率步进。 |
+| `mygo-v1.0.0-beta.13-render-resource-lifetime.patch` | 跨开关复用闲置遮罩，为固定坐标裁剪保留可复用尺寸，让 D3D11、GL、Metal 和 Vulkan 清理退场的临时纹理及离屏层，并在 Windows D3D11 闲置或遮挡时回收离屏纹理、画布、临时模糊目标、闲置 CPU 遮罩并调用 `IDXGIDevice3::Trim`。 |
 
 `windows-state-compat` 已迁回 [应用层窗口状态迁移](../internal/app/window_state.go)，在 MyGo 读取窗口状态前处理旧版 `windowsBounds`，优先保留有效的上游像素尺寸。
 MyGo 1.0 原生窗口的保留场景使用 `Kept` 路径，实测 `glyph-color-damage` 的逐操作比较分支零命中，已移除该补丁。旧版脏区面积的测量结果不适用于当前路径。
@@ -37,14 +36,17 @@ v0.11.0 已包含 Windows 合成器与原生 UI 渲染器共享硬件 D3D11 设�
 
 v0.9.2 已包含上游 Tester 同名内联链接目标修复（#1488）和解析裁剪优化（#1489），
 因此移除 `tester-label-target`、`analytic-clip` 两份本地补丁。新版按后端能力处理
-连续圆角：Metal 支持解析，其他后端继续使用遮罩。上游位图解码复用提案（PR #39）
-经评估已关闭/不采纳；本分支仍保留位图解码复用和最小化窗口状态补丁，
-均已迁移到 v1.0.0-beta.9。最小化窗口状态补丁需在停稳保存补丁之后应用。
+连续圆角：Metal 支持解析，其他后端继续使用遮罩。位图解码复用提案（PR #39）已关闭，仍保留本地补丁。
 
 ## FLAC 解码补丁
 
 `flac-v1.0.14-reuse-samples.patch` 允许连续播放复用每声道的整数样本缓冲。
 普通解码入口和 seek 探测仍使用独立的样本。
+
+## v1.0.0-beta.13 升级
+
+- 上游已提供 [`ui.TextLayout`](https://github.com/egoist/mygo/pull/3553) 和 [macOS 开发图标选择与监听](https://github.com/egoist/mygo/pull/3554)，移除对应两份补丁。[Windows 弹层材质](https://github.com/egoist/mygo/pull/3555) 也改用上游实现，保留任务栏缩略图点击修复。
+- 遮罩沿用上游的整数平移复用和跨画布共享策略。仅在非共享缓存中按预算复用闲置缓冲。D3D11 的空闲清理针对已被回收的图片，仍需在绘制后释放退场的临时资源。
 
 ## v1.0.0-beta.12 升级
 
@@ -98,6 +100,10 @@ v0.9.2 已包含上游 Tester 同名内联链接目标修复（#1488）和解析
 
 MyGo 1.0 的 Linux 后端使用 GTK 4 和 `libgtk4-layer-shell.so.0`。GTK 4.14 已把 Wayland `xdg-output` 的逻辑坐标作为 GDK 显示器几何。面板定位、恢复和拖动由同一组逻辑坐标驱动。现在可以用 GTK 自带的协议读取，保留本地的拖动边界及几何变化通知。
 
+[gtk4-layer-shell 1.3.0](https://github.com/wmww/gtk4-layer-shell/blob/v1.3.0/src/xdg-surface-server.c#L142-L161) 向 GTK 模拟的 `xdg_toplevel` 发送全屏标志，导致 MyGo 跳过普通窗口边界的保存。仅对使用 layer-shell 的面板过滤该标志，创建时也忽略旧记录中的 `fullScreen`。原有坐标和尺寸仍由 `StateKey` 恢复，下次保存时会自动清除错误标志。
+
+暂停播放时，歌词画面可能长时间不变，GTK 会推迟提交新的鼠标输入区域。`SetIgnoreMouseEvents` 在 layer surface 的穿透状态切换时调用一次 `gtk_widget_queue_draw`。不在 `applyInputShape` 中请求重绘，因为布局和映射时也会重新应用输入区域。用[桌面歌词探针](../docs/linux-desktop-lyrics.md#故障反馈)的 `idle-locked` 和 `idle-unlocked` 阶段检查提交时机。
+
 ## Windows 混合 DPI 窗口恢复
 
 v0.8.1 已包含上游原生像素坐标恢复，包括在目标屏幕创建 HWND，避免
@@ -119,6 +125,8 @@ go test -mod=mod github.com/egoist/mygo/ui -run TestTesterClicksInlineLinkWithPa
 go test github.com/egoist/mygo/cmd/mygo -run 'Test(DevConfigMacOSIcon|DevSessionMacOSICNS|BuildInputsMacOSIcon)$' -count=5
 go test github.com/egoist/mygo/audio -count=5
 go run ./scripts/check-window-state -cycles 20
+go run ./scripts/check-memory -save build/mem-before.json   # 升级 MyGo 前记录基线
+go run ./scripts/check-memory -compare build/mem-before.json -max-delta 20   # 升级后对照回归
 ```
 
 Linux 目标机可运行 `go test github.com/egoist/mygo/internal/linux -run TestLayer`。
@@ -163,7 +171,8 @@ Linux 歌词锁定直接调用 MyGo v0.8.3 的 `Window.SetIgnoreMouseEvents`，
 - 新建或扩容遮罩造成预算压力时，优先复用本帧未使用的闲置缓冲；本帧已被批次引用的遮罩不会覆盖。预算内的小型静态分支仍保留缓存。
 - 固定坐标、无图片或渐变遮罩的裁剪保留纹理尺寸供收起及下次展开复用；viewport 缩小时夹紧，精确形状缓存命中也检查 viewport。变换、透视及图片/渐变遮罩保留上游的四分之一收缩规则。
 - 生成的遮罩标记为 `Image.Transient`。D3D11、GL、Metal 和 Vulkan 四个 GPU 后端在完成构建、绘制或提交后释放退场的瞬态纹理和离屏资源。跳过重建的无变化帧保留当前资源，再次出现时可由 CPU 像素或 Canvas 场景恢复。
-- 保留每 Builder 32 MiB 闲置 CPU 遮罩预算和普通图片原缓存策略，不新增 GPU 等待、不强制 GC、不修改动画或封面清晰度。瞬态遮罩间歇性退场后重现需要重新上传纹理。
+- Windows D3D11 补充闲置与遮挡回收：`TrimIdleImages` 释放已回收或不在当前帧的可恢复图片纹理、未使用的画布、临时模糊/背景抓屏目标与闲置 CPU 遮罩并调用 `IDXGIDevice3::Trim`；`SetOccluded(true)` 在最小化或隐藏至托盘时额外释放画布、字形 atlas GPU 副本与 diff 状态（保留当前帧图片以避免恢复时同步重解码）；常规 `sweep` 将离屏可恢复图片纹理限制在 32 MiB 以内。
+- 保留每 Builder 32 MiB 活跃期闲置 CPU 遮罩预算和普通图片原缓存策略，不新增 GPU 等待、不强制 GC、不修改动画或封面清晰度。瞬态遮罩间歇性退场后重现需要重新上传纹理。
 
 以下命令分别检查共享遮罩逻辑和 Windows D3D11 资源回收。
 

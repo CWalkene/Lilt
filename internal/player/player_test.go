@@ -1040,6 +1040,56 @@ func TestSessionSnapshotIsIndependent(t *testing.T) {
 	}
 }
 
+// Natural advance used to cancel a pending collection just like a manual skip.
+func TestQueueRequestAdvance(t *testing.T) {
+	p := New(func(func()) {})
+	p.Cue([]qqmusic.Track{{ID: 1}, {ID: 2}, {ID: 3}})
+	p.playing = true
+	p.Changed = p.cancelTrackTasks // Avoid network requests after each track change.
+	current := p.BeginQueueRequest()
+	p.ended()
+	if p.Current().ID != 2 || !current() {
+		t.Fatal("natural advance displaced the pending selection")
+	}
+	p.Next()
+	if p.Current().ID != 3 || current() {
+		t.Fatal("manual skip left the pending selection active")
+	}
+}
+
+// Playing a search result keeps upcoming songs in order, including shuffled and radio queues.
+func TestPlayNow(t *testing.T) {
+	for _, mode := range []string{"empty", "active", "shuffle", "radio"} {
+		t.Run(mode, func(t *testing.T) {
+			p := New(func(func()) {})
+			if mode != "empty" {
+				p.Cue([]qqmusic.Track{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}})
+			}
+			if mode == "shuffle" {
+				p.shuffle = true
+				p.order = []int{0, 3, 1, 2}
+			}
+			if mode == "radio" {
+				p.AttachRadio("fm", func(func([]qqmusic.Track)) {})
+			}
+			old, at := p.PlayOrder()
+			before := slices.Clone(old)
+			want := slices.Insert(slices.Clone(old), at+1, len(old))
+			pending := p.BeginQueueRequest()
+			p.PlayNow(qqmusic.Track{ID: 5})
+			if pending() {
+				t.Fatal("PlayNow left an older queue request active")
+			}
+			if !slices.Equal(old, before) || !slices.Equal(p.order, want) || p.at != at+1 || p.Current() == nil || p.Current().ID != 5 || p.Shuffle() != (mode == "shuffle") {
+				t.Fatalf("order %v at %d current %v", p.order, p.at, p.Current())
+			}
+			if mode == "radio" && (p.Radio() != "fm" || p.radioIDs[5] != 1) {
+				t.Fatal("radio state lost")
+			}
+		})
+	}
+}
+
 // Playing a song next inserts one occurrence after the current song without reordering the rest.
 func TestPlayNextOrder(t *testing.T) {
 	for _, tc := range []struct {

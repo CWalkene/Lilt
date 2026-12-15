@@ -3,14 +3,19 @@ package app
 import (
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 
 	"lilt/internal/player"
 	"lilt/internal/qqmusic"
 )
+
+const appLanguage = "zh-Hans"
 
 type pageKind int
 
@@ -71,6 +76,8 @@ type app struct {
 	volumeChanges   *ui.Signal[float64]
 	win             *mygo.Window
 	mainHidden      bool
+	hiddenTrimTimer *time.Timer
+	lastHiddenTrim  atomic.Int64
 	notch           *notch
 	desktopLyrics   *desktopLyrics
 	taskbarLyrics   *taskbarLyrics
@@ -84,8 +91,7 @@ type app struct {
 	systemAppearance    mygo.ThemeSource
 
 	route   route
-	history []route
-	forward []route // the pages gone back from, the last first to go to
+	history []route // sidebar root first, immediate parent last
 
 	profile        *qqmusic.Profile
 	mine, saved    []qqmusic.Playlist // the listener's playlists: made, and saved
@@ -127,7 +133,7 @@ type app struct {
 	refreshingPl    map[int64]bool
 	plGen           map[int64]int
 	plEpoch         int
-	playAfterPl     map[int64]bool
+	playAfterPl     map[int64]func() bool
 	loadingPl       map[int64]bool
 	plErr           map[int64]string
 	postFn          func(func()) // test hook for main-thread callbacks without a window
@@ -146,13 +152,17 @@ type app struct {
 
 	mineCollapsed, savedCollapsed bool
 
-	query         string
-	searchBox     ui.Element
-	searchDraft   *ui.Signal[string]
-	historyScroll *ui.ScrollState
-	searches      map[route]*searchData // the results of each search, by its page
-	searched      route                 // the search last shown, which the sidebar goes back to
-	suggestions   suggestState          // what the search field's query may be after
+	query       string
+	searchBox   ui.Element
+	searchInput *ui.TextInputElement
+	searchFocus ui.Element
+	searchDraft *ui.Signal[string]
+	searches    map[route]*searchData // the results of each search, by its page
+	searched    route                 // the search last shown, which the sidebar goes back to
+	suggestions suggestState          // what the search field's query may be after
+	hotSearches hotSearchState        // PC hot search keywords shown on the empty search page
+	mineLoads   map[int64]*minePlaylistLoad
+	mineSlots   chan struct{}
 
 	nowPlaying       bool
 	npView           *nowPlayingState
@@ -434,6 +444,23 @@ func (a *app) suspendMainWindow() {
 	if a.lyricBrowseUntil.IsZero() {
 		a.lyricResume = true
 	}
+	a.backdropCache.release()
+	a.dailyBackdrop.release()
+	if a.win == nil {
+		return
+	}
+	if a.hiddenTrimTimer != nil {
+		a.hiddenTrimTimer.Stop()
+	}
+	a.hiddenTrimTimer = time.AfterFunc(time.Second, func() {
+		const minInterval = int64(30 * time.Second)
+		now := time.Now().UnixNano()
+		last := a.lastHiddenTrim.Load()
+		if now-last < minInterval || !a.lastHiddenTrim.CompareAndSwap(last, now) {
+			return
+		}
+		debug.FreeOSMemory()
+	})
 }
 
 // resumeMainWindow rebuilds playback UI from the audio clock instead of
@@ -441,6 +468,10 @@ func (a *app) suspendMainWindow() {
 // signal: Wayland does not consistently report iconified/restored states.
 func (a *app) resumeMainWindow() {
 	a.mainHidden = false
+	if a.hiddenTrimTimer != nil {
+		a.hiddenTrimTimer.Stop()
+		a.hiddenTrimTimer = nil
+	}
 	if a.win != nil {
 		if a.lyricBrowseUntil.IsZero() {
 			a.lyricResume = true
@@ -499,6 +530,7 @@ func Run() error {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
+	mygo.App.SetLanguages(appLanguage)
 	moveOldData()
 	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
 		migrateWindowStates(filepath.Join(dir, "window-state.json"))
@@ -607,6 +639,10 @@ func Run() error {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting = true
 		a.resetSongFans()
+		if a.hiddenTrimTimer != nil {
+			a.hiddenTrimTimer.Stop()
+			a.hiddenTrimTimer = nil
+		}
 		if a.thumbnailBar.offTheme != nil {
 			a.thumbnailBar.offTheme()
 			a.thumbnailBar.offTheme = nil

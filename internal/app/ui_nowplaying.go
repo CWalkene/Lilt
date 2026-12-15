@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -94,6 +93,24 @@ func (a *app) nowPlayingLayer() {
 	hasTrack := ui.NewMemo(func() bool {
 		a.viewRevision()
 		return a.pl.Current() != nil
+	})
+	// The first draw waits for the GPU compiler. Start it as soon as the
+	// player has a track, before the cover starts expanding.
+	ui.Watch(func() string {
+		if !hasTrack.Get() {
+			return ""
+		}
+		a.viewRevision()
+		return a.settings.backdropStyle()
+	}, func(style, _ string) {
+		switch style {
+		case backdropFrosted:
+			go backdropShader()
+		case backdropFlow:
+			go flowShader()
+		case backdropFog:
+			go fogShader()
+		}
 	})
 	open := func() bool { return a.npOpenFlag() && hasTrack.Get() }
 	var closeVelocity float32
@@ -406,7 +423,7 @@ func (a *app) nowPlayingBody(track func() *qqmusic.Track, selectedPane func() in
 								a.radioChip(radio)
 							}
 						})
-						ui.Text(tr.Name).Style(mygostyle.FontSize(22), mygostyle.FontWeight(700), mygostyle.LetterSpacing(-0.3), mygostyle.SingleLine(true))
+						musicText(tr.Name).Style(mygostyle.FontSize(22), mygostyle.FontWeight(700), mygostyle.LetterSpacing(-0.3), mygostyle.SingleLine(true))
 						a.artistLinks(tr, white.Alpha(0.6), white, true).Style(mygostyle.FontSize(15), mygostyle.SingleLine(true))
 					})
 					a.playingLikeButton(tr, 22, white.Alpha(0.7), mediaSurface)
@@ -710,7 +727,7 @@ func (a *app) stageBar(tr *qqmusic.Track, art *artwork, accent mygostyle.Color) 
 				}
 				a.npRise(ui.Row().Style(mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(12), mygostyle.Align(mygostyle.Center)), 3).Children(func() {
 					ui.Column().Style(mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-						ui.Text(tr.Name).Style(mygostyle.FontSize(14), mygostyle.FontWeight(700), mygostyle.SingleLine(true))
+						musicText(tr.Name).Style(mygostyle.FontSize(14), mygostyle.FontWeight(700), mygostyle.SingleLine(true))
 						a.artistLinks(tr, white.Alpha(0.55), white).Style(mygostyle.FontSize(12), mygostyle.SingleLine(true))
 					})
 					a.playingLikeButton(tr, 17, white.Alpha(0.6), mediaSurface)
@@ -822,34 +839,62 @@ func (a *app) lyricsPaneIn(tr *qqmusic.Track, w, h float32, anchorY, coverTop fu
 			})
 		} else {
 			c := ui.Current()
+			lyricsSize := ui.NewMemo(func() float32 {
+				a.viewRevision()
+				return float32(a.settings.lyricsFontSize())
+			})
 			topPad := func() float32 {
 				if coverTop != nil {
-					return max(float32(64), coverTop()+4)
+					size := lyricsSize.Get()
+					// Align the visible text, accounting for row padding and font leading.
+					return max(0, coverTop()-lyricRowPadding(size)-size*0.3)
 				}
 				return 36
 			}
+			browseActive := ui.NewSignal(!a.lyricBrowseUntil.IsZero())
+			browseFade := ui.AnimateTo(func() float32 {
+				if browseActive.Get() {
+					return 1
+				}
+				return 0
+			}, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 			frame := ui.Box().Style(mygostyle.Grow(1), mygostyle.MinHeight(0))
+			if w > 0 {
+				frame.Style(mygostyle.MarginBottom(min(h*0.035, 40)))
+			}
 			frame.Children(func() {
 				var scroll ui.Element
 				ui.Column().Style(fullPlaybackLayer()).Children(func() {
-					scroll = a.lyricScrollerIn(tr, h, "lyrics", topPad)
+					scroll = a.lyricScrollerIn(tr, h, "lyrics", topPad).Scrollbars(false)
 					if w > 0 {
 						a.followBackdrop(ui.Box().Key("lyrics-fade-top")).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.Left(0), mygostyle.Right(0),
-							mygostyle.Height(64)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
+							mygostyle.Height(func() float32 {
+								if coverTop != nil {
+									return min(64, coverTop())
+								}
+								return 64
+							})).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 							a.backdropOver(p, ui.Rect{W: w, H: h}, r, func(t float32) float32 { return 1 - smoothstep(0.05, 0.95, t) })
 						})
-						a.followBackdrop(ui.Box().Key("lyrics-fade-bottom")).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(0), mygostyle.Left(0), mygostyle.Right(0),
-							mygostyle.Height(76)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
-							a.backdropOver(p, ui.Rect{W: w, H: h}, r, func(t float32) float32 { return smoothstep(0.05, 0.95, t) })
+						fadeBottom := a.followBackdrop(ui.Box().Key("lyrics-fade-bottom")).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(0), mygostyle.Left(0), mygostyle.Right(0),
+							mygostyle.Height(func() float32 { return 76 + 38*browseFade.Get() })).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
+							bf := browseFade.Peek()
+							end := 0.95 - 0.25*bf
+							a.backdropOver(p, ui.Rect{W: w, H: h}, r, func(t float32) float32 { return smoothstep(0.04, end, t) })
 						})
+						ui.Effect(func() { browseFade.Get(); fadeBottom.Repaint() })
 					}
 				})
-				a.timedLines(scroll, lines, func() linesStyle {
+				lang := originalLyricsLanguage(lines)
+				a.timedLinesWithBrowse(scroll, lines, func() linesStyle {
 					a.viewRevision()
 					font := a.lyricsFamily(c)
 					size := float32(a.settings.lyricsFontSize())
-					return linesStyle{font: font, size: size, translationSize: 17 * size / lyricsFontSizeDefault, weight: 800, lineHeight: 1.25}
-				}, nil, nil, anchorY)
+					return linesStyle{
+						font: a.originalLyricsFont(lang, font), translationFont: font, lang: lang,
+						size: size, translationSize: 17 * size / lyricsFontSizeDefault, weight: 800, lineHeight: 1.25,
+					}
+				}, nil, nil, anchorY, browseActive)
 			})
 		}
 	})
@@ -871,16 +916,20 @@ func (a *app) lyricScrollerIn(tr *qqmusic.Track, h float32, key string, topPad f
 		a.lyricTrack, a.lyricAt = tr.ID, -2
 		a.lyricScroll, a.lyricBrowseUntil = ui.NewScrollState(), time.Time{}
 	}
-	return ui.ScrollView().Key(key).Style(mygostyle.Grow(1), mygostyle.Dynamic(func() mygostyle.Attr {
+	return ui.ScrollView().Key(key).ScrollbarStyle(glassScrollbarStyle()).Style(mygostyle.Grow(1), mygostyle.Dynamic(func() mygostyle.Attr {
 		return mygostyle.Padding(topPad(), 8, h*0.55, 0)
 	})).TrackScroll(a.lyricScroll)
 }
 
+func lyricRowPadding(size float32) float32 {
+	return max(6, size*0.25)
+}
+
 type linesStyle struct {
-	font                  string
-	size, translationSize float32
-	weight                int
-	lineHeight            float32
+	font, translationFont, lang string
+	size, translationSize       float32
+	weight                      int
+	lineHeight                  float32
 }
 
 // lyricLineOpacity differentiates sung context (dimmer) from upcoming lyrics
@@ -913,6 +962,10 @@ func lyricLineOpacity(i, cur int) float32 {
 // timedLines keeps rows mounted while the current line and its word colors
 // advance. Its timer sleeps across instrumental gaps and stops when paused.
 func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func() linesStyle, blank func(int, time.Duration) bool, foot func(), anchorY func() float32) {
+	a.timedLinesWithBrowse(scroll, lines, appearance, blank, foot, anchorY, nil)
+}
+
+func (a *app) timedLinesWithBrowse(scroll ui.Element, lines []lyrics.Line, appearance func() linesStyle, blank func(int, time.Duration) bool, foot func(), anchorY func() float32, browseOut *ui.Signal[bool]) {
 	c := ui.Current()
 	place := a.lyricScroll
 	pl := a.pl
@@ -971,7 +1024,10 @@ func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func
 		}
 	})
 
-	browse := ui.NewSignal(!a.lyricBrowseUntil.IsZero())
+	browse := browseOut
+	if browse == nil {
+		browse = ui.NewSignal(!a.lyricBrowseUntil.IsZero())
+	}
 	var cancelBrowse func()
 	stopBrowseTimer := func() {
 		if cancelBrowse != nil {
@@ -1035,13 +1091,14 @@ func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func
 	hoverAllowed := scrollHoverAllowed(scroll, place.Y)
 	rows := make([]ui.Element, len(lines))
 	layout := ui.NewMemo(appearance)
+	originalLang := layout.Peek().lang
 	scroll.Children(func() {
 		ui.Column().Style(mygostyle.Gap(4)).Children(func() {
 			for i, l := range lines {
 				line := ui.ButtonBase().Key(i).Style(mygostyle.Direction(mygostyle.Vertical), mygostyle.Align(mygostyle.Start),
 					mygostyle.Dynamic(func() mygostyle.Attr {
 						st := layout.Get()
-						return mygostyle.Of(mygostyle.Padding(max(6, st.size*0.25), 0), mygostyle.Gap(max(3, st.size*0.14)))
+						return mygostyle.Of(mygostyle.Padding(lyricRowPadding(st.size), 0), mygostyle.Gap(max(3, st.size*0.14)))
 					})).FocusRing(false).Label(l.Text)
 				rows[i] = line
 				active := ui.NewMemo(func() bool { return i == current.Get() })
@@ -1088,14 +1145,14 @@ func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func
 								}
 							}
 							return out
-						}).Style(format, mygostyle.TextColor(white))
+						}).Lang(originalLang).Style(format, mygostyle.TextColor(white))
 					} else {
-						ui.Text(l.Text).Style(format, mygostyle.TextColor(white))
+						ui.Text(l.Text).Lang(originalLang).Style(format, mygostyle.TextColor(white))
 					}
 					if l.Translation != "" {
 						ui.Text(l.Translation).Style(mygostyle.Dynamic(func() mygostyle.Attr {
 							st := layout.Get()
-							return mygostyle.Of(mygostyle.Font(st.font), mygostyle.FontSize(st.translationSize))
+							return mygostyle.Of(mygostyle.Font(st.translationFont), mygostyle.FontSize(st.translationSize))
 						}), mygostyle.FontWeight(600), mygostyle.TextColor(white.Alpha(0.7)))
 					}
 				})
@@ -1130,7 +1187,6 @@ func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func
 		return min(max(0, rowCenter-anchor), place.MaxY()), true
 	}
 	// Wait for the mounted rows to be laid out before following one.
-	up := ui.NewSignal(false)
 	relayout := true
 	follow := ui.OnFrame(func(ui.Frame) bool {
 		if relayout {
@@ -1142,7 +1198,6 @@ func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func
 		if !ok {
 			return scroll.Valid() && !windowHidden.Peek()
 		}
-		up.Set(y < place.Y())
 		if !browse.Peek() && (a.lyricAt != i || a.lyricResume) {
 			a.lyricResume = false
 			a.lyricAt = i
@@ -1187,53 +1242,6 @@ func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func
 		relayout = true
 		follow.Start()
 	})
-	ui.Show(browse.Get, func() {
-		lyricsFollowButton(up.Get).OnClick(func() {
-			clearBrowse()
-			a.lyricAt = -2
-			follow.Start()
-		})
-	})
-}
-
-// lyricsFollowButton floats at the foot of the lyrics when the listener
-// scrolls ahead. Its arrow points to the current lyric.
-func lyricsFollowButton(up func() bool) ui.Element {
-	label := func() string {
-		if up() {
-			return "回到上方的当前歌词"
-		}
-		return "回到下方的当前歌词"
-	}
-	var b ui.Element
-	in := mygostyle.Of(mygostyle.Y(10), mygostyle.Scale(0.96), mygostyle.Opacity(0))
-	ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Right(8), mygostyle.Bottom(24),
-		mygostyle.Justify(mygostyle.Center), mygostyle.Enter(in), mygostyle.Exit(in), ui.Animate(&ui.Transition{Animation: ui.Snappy})).PassThrough(true).
-		Children(func() {
-			b = ui.ButtonBase().Style(mygostyle.Height(40), mygostyle.Padding(0, 20), mygostyle.Gap(8), mygostyle.Radius(999),
-				mygostyle.Align(mygostyle.Center), mygostyle.TextColor(white), mygostyle.BorderWidth(1), mygostyle.BorderColor(white.Alpha(0.28)),
-				mygostyle.Shadow(mygostyle.BoxShadow{Y: 8, Blur: 24, Spread: -6, Color: radixBlack(7)})).FocusRing(false).
-				Label(label).Tooltip(label).Material(glass.Blur{Radius: 20})
-			hover, pressed := ui.NewSignal(false), ui.NewSignal(false)
-			b.OnHover(hover.Set).OnPress(pressed.Set)
-			fill := ui.AnimateColorTo(func() mygostyle.Color {
-				if pressed.Get() {
-					return white.Alpha(0.36)
-				}
-				if hover.Get() || b.FocusVisible() {
-					return white.Alpha(0.3)
-				}
-				return white.Alpha(0.22)
-			}, ui.Animation{Duration: 140 * time.Millisecond})
-			ui.Effect(func() { fill.Get(); b.Repaint() })
-			b.Draw(func(p *ui.Painter, r ui.Rect) { p.Fill(r, fill.Peek(), r.H/2) })
-			b.Children(func() {
-				turn := ui.AnimateTo(func() float32 { return b2f(up()) * 180 }, ui.Snappy)
-				ui.Icon(iconArrowDown).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.Rotate(turn.Get))
-				ui.Text("回到当前").Style(mygostyle.FontSize(15), mygostyle.FontWeight(700), mygostyle.SingleLine(true))
-			})
-		})
-	return b
 }
 
 // queuePane lists the whole queue in play order.
@@ -1329,7 +1337,7 @@ func (a *app) queueTracks(scroll **ui.ScrollState, lastAt *int, p palette) ui.El
 				}
 			})
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(3)).Children(func() {
-				ui.Text(tr.Name).Style(mygostyle.FontSize(14),
+				musicText(tr.Name).Style(mygostyle.FontSize(14),
 					mygostyle.FontWeight(func() mygostyle.Weight {
 						if p.glass && playing() {
 							return mygostyle.Weight(700)
@@ -1362,6 +1370,11 @@ func (a *app) queueTracks(scroll **ui.ScrollState, lastAt *int, p palette) ui.El
 	}).RowHeight(58)
 	view := list.Element.Key("queue").TrackScroll(*scroll).Style(mygostyle.Grow(1), mygostyle.MinHeight(0),
 		mygostyle.TextColor(p.text), mygostyle.Gap(2))
+	if p.glass {
+		view.ScrollbarStyle(glassScrollbarStyle())
+	} else {
+		view.ScrollbarStyle(compactScrollbarStyle())
+	}
 	allowHover = scrollHoverAllowed(view, (*scroll).Y)
 	glide = hoverGlide(view, quietHoverTint(p), 12, listHoverGlideDuration, 0, 0)
 	ui.Effect(func() {
