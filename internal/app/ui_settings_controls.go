@@ -346,8 +346,6 @@ func settingSelect(value *string, options []string) ui.Element {
 			settingSelectPopup,
 		)
 		// SelectBase moves focus on both hover and keyboard navigation.
-		// Observe it without replacing the option's own input handlers.
-		glide := hoverGlide(surface, itemFocusBg, 6, listHoverGlideDuration, 0, 0)
 		itemStyle := style.Of(
 			style.Direction(style.Horizontal), style.Align(style.Center), style.Height(30), style.NoShrink(true),
 			style.Radius(6), style.Padding(0, 6, 0, 8), style.Gap(8), style.FontSize(13), style.TextColor(p.text),
@@ -356,13 +354,12 @@ func settingSelect(value *string, options []string) ui.Element {
 			for _, option := range options {
 				isChosen := func() bool { return selected.Get() == option }
 				item := sel.Item(option).Label(option).FocusRing(false).Style(itemStyle)
-				ui.Watch(item.Focused, func(focused, _ bool) {
-					if focused {
-						glide.current.Set(hoverGlideRow{row: item, active: true})
-					} else if glide.current.Peek().row == item {
-						glide.current.Set(hoverGlideRow{})
+				item.Style(style.Background(func() style.Color {
+					if item.Focused() {
+						return itemFocusBg
 					}
-				})
+					return style.Transparent
+				}))
 				item.Children(func() {
 					ui.Text(option).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true),
 						style.FontWeight(func() style.Weight {
