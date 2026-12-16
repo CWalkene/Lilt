@@ -284,6 +284,9 @@ func (a *app) playlistHeader(pl *qqmusic.Playlist) {
 			}
 			a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
 		})
+		pillButton(iconDownload, "下载", p.hover.Over(p.bg), p.text).Disabled(len(pl.Tracks) == 0).OnClick(a.action(func() {
+			a.enqueueDownloads(pl.Tracks)
+		}))
 		if mine := a.editable(pl.ID); mine != nil {
 			more := iconButton(iconMore, 18, p.muted, "更多")
 			more.Menu(func(m *ui.Menu) {

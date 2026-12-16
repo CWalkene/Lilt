@@ -83,6 +83,9 @@ func (a *app) albumHeader(al *qqmusic.AlbumProfile) {
 					}
 					a.pl.PlayQueue(al.Songs, firstPlayable(al.Songs))
 				})
+				pillButton(iconDownload, "下载", p.hover.Over(p.bg), p.text).Disabled(len(al.Songs) == 0).OnClick(a.action(func() {
+					a.enqueueDownloads(al.Songs)
+				}))
 				a.albumLikeButton(al)
 			})
 		})

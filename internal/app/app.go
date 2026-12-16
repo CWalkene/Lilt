@@ -33,6 +33,7 @@ const (
 	pageSettings
 	pageSongShelf
 	pageSquare
+	pageDownloads
 )
 
 type route struct {
@@ -99,6 +100,7 @@ type app struct {
 	songShelves    *songShelfData
 	shelfPagers    map[*qqmusic.SongShelf]*songShelfPager
 	login          loginState
+	signOutOpen    bool
 	accountRestore accountRestoreState
 	accountOpen    *ui.Signal[bool] // the dropdown of the account row shows
 	naming         nameDialog       // the name of a playlist asked for
@@ -220,7 +222,12 @@ type app struct {
 	sig              playerSig
 	quitting         bool
 
-	settings                      settings
+	downloads         *downloadManager
+	downloadScroll    [2]listScrollState
+	downloadDirError  string
+	downloadSelecting bool
+	downloadSelected  map[string]bool
+	settings          settings
 	settingsWin                   *mygo.Window
 	settingsPane                  ui.Element
 	appearanceSlide               segmentSlide
@@ -550,6 +557,7 @@ func Run() error {
 	}
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
+		a.loadDownloads()
 		a.startUpdateChecks()
 		a.systemAppearance = watchSystemAppearance(a.systemAppearanceChanged)
 		a.applyAppearance()
@@ -656,6 +664,7 @@ func Run() error {
 		a.settings.Volume = a.volume
 		a.settings.save()
 		a.saveSession()
+		a.shutdownDownloads()
 		qqmusic.FlushLoudnessCache()
 	})
 	// Windows leaves an icon in the notification area after its app until

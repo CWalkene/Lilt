@@ -3,6 +3,11 @@
   <h1>Lilt</h1>
   <p><strong>基于 MyGo 构建的 QQ 音乐 Native UI 客户端，追求安静、轻量、流畅的原生体验。</strong></p>
   <p>
+    <img src="https://img.shields.io/badge/Windows-0067C0?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI%2BPHBhdGggZmlsbD0id2hpdGUiIGQ9Ik0wIDBoNy41djcuNUgwek04LjUgMEgxNnY3LjVIOC41ek0wIDguNWg3LjVWMTZIMHpNOC41IDguNUgxNlYxNkg4LjV6Ii8%2BPC9zdmc%2B" alt="Windows" />
+    <img src="https://img.shields.io/badge/macOS-303030?logo=apple&amp;logoColor=white" alt="macOS" />
+    <img src="https://img.shields.io/badge/Linux-FCC624?logo=linux&amp;logoColor=black" alt="Linux" />
+  </p>
+  <p>
     <a href="#功能">功能</a> ·
     <a href="#构建">构建</a> ·
     <a href="https://github.com/Amamiya23/Lilt/releases">下载</a> ·
@@ -24,6 +29,8 @@
 - 外部歌词：桌面歌词、Windows任务栏歌词、macOS 刘海屏歌词
 
 > 未登录可浏览和播放 QQ 允许匿名收听的歌曲。左下角「登录 QQ 音乐」可选择使用手机 QQ 或微信扫码。会员与版权权限由 QQ 音乐服务决定。
+
+> **macOS 用户提示**　Lilt 恢复登录时，系统可能会请求访问钥匙串。确认应用来源可信后，可输入 Mac 登录密码并点击「始终允许」。由于使用临时签名，更新后可能需要重新授权。
 
 ## 构建
 

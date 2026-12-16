@@ -179,6 +179,10 @@ func (a *app) likedCollectionHeader(id int64) {
 				}
 				a.pl.PlayQueue(pl.Tracks, firstPlayable(pl.Tracks))
 			})
+		pillButton(iconDownload, "下载", p.hover.Over(p.bg), p.text).Disabled(!loaded || len(pl.Tracks) == 0).
+			OnClick(a.action(func() {
+				a.enqueueDownloads(pl.Tracks)
+			}))
 	})
 }
 

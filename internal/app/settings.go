@@ -94,6 +94,9 @@ type settings struct {
 	// CacheDir is the chosen parent of the dedicated Lilt song cache;
 	// empty uses the platform's cache directory.
 	CacheDir string `json:"cacheDir,omitempty"`
+	// DownloadDir is where downloaded songs are saved; empty uses the default
+	// Music/Lilt directory.
+	DownloadDir string `json:"downloadDir,omitempty"`
 	// PendingCacheDir is migrated and applied before playback on the next launch.
 	// A pointer to an empty string means restore the platform's default.
 	PendingCacheDir *string `json:"pendingCacheDir,omitempty"`

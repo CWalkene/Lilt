@@ -402,6 +402,10 @@ func (a *app) settingsContent(dark bool) {
 		})
 	})
 
+	group("下载", func() {
+		a.downloadDirectoryRow()
+	})
+
 	group("缓存", func() {
 		ui.DynamicOn(func() string { a.viewRevision(); return a.cacheUsage() }, func(usage string) {
 			row("缓存上限", usage, func() {
