@@ -397,6 +397,9 @@ func (a *app) purchasedHeader(d *purchasedData) {
 				}
 				a.pl.PlayQueue(d.songs, firstPlayable(d.songs))
 			})
+			pillButton(iconDownload, "下载", a.pal.hover.Over(a.pal.bg), a.pal.text).OnClick(a.action(func() {
+				a.enqueueDownloads(d.songs)
+			}))
 		}
 		iconButton(iconReload, 17, a.pal.muted, "刷新已购音乐").Disabled(d.page.loading).
 			OnClick(a.action(func() { a.loadPurchased(a.route.tab, true) }))

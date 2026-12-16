@@ -46,6 +46,28 @@ func (a *app) songItems(tr *qqmusic.Track, pid int64) func(m *ui.Menu) {
 			a.pl.PlayNext(*tr)
 			a.toast = "已设为下一首播放"
 		}))
+		switch {
+		case a.isTrackDownloading(tr.ID):
+			m.Item("正在下载").Disabled(true)
+		case !tr.Playable():
+			m.Item("下载歌曲").Disabled(true)
+		default:
+			curLevel := a.downloadedTrackLevel(tr.ID)
+			label := "下载歌曲"
+			if curLevel != "" {
+				label = "切换下载音质"
+			}
+			opts := trackQualityOptions(*tr)
+			m.Submenu(label, func(sub *ui.Menu) {
+				for _, opt := range opts {
+					opt := opt
+					isCurrent := curLevel != "" && opt.level == curLevel
+					sub.Item(opt.menuLabel(isCurrent)).Disabled(isCurrent).OnClick(a.action(func() {
+						a.enqueueDownloadWithQuality(*tr, opt.level)
+					}))
+				}
+			})
+		}
 		m.Separator()
 		m.Item("复制歌名").OnClick(a.action(func() {
 			copyText(tr.Name)

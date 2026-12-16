@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"hash/fnv"
 	"runtime"
 	"time"
@@ -243,6 +244,9 @@ func (a *app) show(r route) {
 	if a.route.page == pageSquare && r.page != pageSquare {
 		a.square.tagsOpen = false
 	}
+	if a.route.page == pageDownloads && (r.page != pageDownloads || r.tab != a.route.tab) {
+		a.resetDownloadSelection()
+	}
 	a.route = r
 	if r.page == pageSearch {
 		a.query, a.searched = r.query, r
@@ -303,10 +307,11 @@ func (a *app) popPage() {
 }
 
 type sidebarNavKey struct {
-	page        pageKind
-	id          int64
-	mineDigest  uint64
-	savedDigest uint64
+	page           pageKind
+	id             int64
+	mineDigest     uint64
+	savedDigest    uint64
+	activeDownload int
 }
 
 func playlistListDigest(lists []qqmusic.Playlist) uint64 {
@@ -335,11 +340,13 @@ func playlistListDigest(lists []qqmusic.Playlist) uint64 {
 func (a *app) sidebarNavKey() sidebarNavKey {
 	a.viewRevision()
 	root := a.root()
+	_, active, _ := a.downloadCounts()
 	return sidebarNavKey{
-		page:        root.page,
-		id:          root.id,
-		mineDigest:  playlistListDigest(a.mine),
-		savedDigest: playlistListDigest(a.saved),
+		page:           root.page,
+		id:             root.id,
+		mineDigest:     playlistListDigest(a.mine),
+		savedDigest:    playlistListDigest(a.saved),
+		activeDownload: active,
 	}
 }
 
@@ -372,6 +379,12 @@ func (a *app) sidebar() {
 				a.navItem(iconRadio, "电台", route{page: pageFM}, allowHover, navGlide)
 				a.navItem(iconCharts, "排行榜", route{page: pageCharts}, allowHover, navGlide)
 				a.navItem(iconPurchased, "已购音乐", route{page: pagePurchased, tab: purchasedAlbums}, allowHover, navGlide)
+				_, activeDownloads, _ := a.downloadCounts()
+				dlLabel := "下载"
+				if activeDownloads > 0 {
+					dlLabel = fmt.Sprintf("下载 (%d)", activeDownloads)
+				}
+				a.navItem(iconDownload, dlLabel, route{page: pageDownloads, tab: downloadsTabDone}, allowHover, navGlide)
 				a.myPlaylists("我的歌单", a.mine, true, &a.mineCollapsed, allowHover, navGlide)
 				a.myPlaylists("收藏的歌单", a.saved, false, &a.savedCollapsed, allowHover, navGlide)
 			})
@@ -708,6 +721,8 @@ func (a *app) renderContent() {
 		a.songShelfPage()
 	case pageSquare:
 		a.squarePage()
+	case pageDownloads:
+		a.downloadsPage()
 	}
 }
 

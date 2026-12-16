@@ -839,6 +839,9 @@ func (a *app) dailyPage() {
 						}
 						a.pl.PlayQueue(songs, firstPlayable(songs))
 					})
+					pillButton(iconDownload, "下载", p.hover.Over(p.bg), p.text).Disabled(len(songs) == 0).OnClick(a.action(func() {
+						a.enqueueDownloads(songs)
+					}))
 				})
 			})
 		})

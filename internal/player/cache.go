@@ -278,6 +278,28 @@ func (c *Cache) lookup(id int64, level string) (*download, *qqmusic.Stream, bool
 	return nil, nil, false
 }
 
+// LookupSongFile returns a cached song path and stream matching level exactly.
+func (c *Cache) LookupSongFile(id int64, level string) (string, *qqmusic.Stream, bool) {
+	if c == nil || level == "" {
+		return "", nil, false
+	}
+	key := cacheKey(id, level)
+	meta, err := os.ReadFile(filepath.Join(c.dir, key+".json"))
+	if err != nil {
+		return "", nil, false
+	}
+	var st qqmusic.Stream
+	if json.Unmarshal(meta, &st) != nil || !keepable(level, st.Type) {
+		return "", nil, false
+	}
+	path := filepath.Join(c.dir, key+"."+st.Type)
+	info, err := os.Stat(path)
+	if err != nil || st.Size <= 0 || info.Size() != st.Size {
+		return "", nil, false
+	}
+	return path, &st, true
+}
+
 // LookupCover returns a cached cover image for url, refreshing its LRU timestamp.
 func (c *Cache) LookupCover(url string) ([]byte, bool) {
 	if c == nil || url == "" {
