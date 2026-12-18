@@ -46,6 +46,10 @@ func (a *app) searchTab(kind qqmusic.SearchType) {
 }
 
 func (a *app) searchHeader() {
+	if a.mobile {
+		a.phoneSearchTabs()
+		return
+	}
 	p := a.pal
 	top, _ := pageInsets(ui.Current())
 	ui.Box().Style(s.Height(top))
@@ -123,7 +127,11 @@ func (a *app) searchHistory() {
 					})
 				}
 			})
-			scroll := ui.ScrollView().Key(state).TrackScroll(state).ScrollbarStyle(bar).Style(s.Grow(1), s.MinHeight(0), s.Padding(0, bar.TrackWidth, 12, 0))
+			bottom := float32(12)
+			if a.mobile {
+				bottom = a.mobileBottomInset()
+			}
+			scroll := ui.ScrollView().Key(state).TrackScroll(state).ScrollbarStyle(bar).Style(s.Grow(1), s.MinHeight(0), s.Padding(0, bar.TrackWidth, bottom, 0))
 			allowHover := scrollHoverAllowed(scroll, state.Y)
 			scroll.Children(func() {
 				bindRow := func(row ui.Element) {
@@ -137,7 +145,11 @@ func (a *app) searchHistory() {
 			})
 		})
 	}
-	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Padding(pageGap, pagePad-12, playerBarHeight, pagePad-12), s.Gap(30)).Children(func() {
+	padding := s.Padding(pageGap, pagePad-12, playerBarHeight, pagePad-12)
+	if a.mobile {
+		padding = s.Padding(8, 12)
+	}
+	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), padding, s.Gap(30)).Children(func() {
 		if len(history) > 0 && (!tabs || !a.hotSearches.selected) {
 			panel(false)
 		}
@@ -233,9 +245,10 @@ func (a *app) overview(q string) {
 				a.entityStrip(entity)
 			}
 		}
-		if len(d.res.Songs) > 0 || d.page.loading || d.page.err != "" {
-			a.searchSection("单曲", qqmusic.SearchSongs, len(d.res.Songs) > 5 || d.page.more)
-			rows(d.res.Songs[:min(5, len(d.res.Songs))], false)
+		tracks := d.displaySongs()
+		if len(tracks) > 0 || d.page.loading || d.page.err != "" {
+			a.searchSection("单曲", qqmusic.SearchSongs, len(tracks) > 5 || d.page.more)
+			rows(tracks[:min(5, len(tracks))], false)
 		}
 		if d.page.loading || d.page.err != "" {
 			a.pageFoot(&d.page, func() { a.moreResults(songs, d) })
