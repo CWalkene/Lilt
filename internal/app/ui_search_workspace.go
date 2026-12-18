@@ -246,9 +246,10 @@ func (a *app) overview(q string) {
 				a.entityStrip(entity)
 			}
 		}
-		if len(d.res.Songs) > 0 || d.page.loading || d.page.err != "" {
-			a.searchSection("单曲", qqmusic.SearchSongs, len(d.res.Songs) > 5 || d.page.more)
-			rows(d.res.Songs[:min(5, len(d.res.Songs))], false)
+		tracks := d.displaySongs()
+		if len(tracks) > 0 || d.page.loading || d.page.err != "" {
+			a.searchSection("单曲", qqmusic.SearchSongs, len(tracks) > 5 || d.page.more)
+			rows(tracks[:min(5, len(tracks))], false)
 		}
 		if d.page.loading || d.page.err != "" {
 			a.pageFoot(&d.page, func() { a.moreResults(songs, d) })

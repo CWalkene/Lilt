@@ -481,12 +481,74 @@ func TestSuggestionMIDIdentity(t *testing.T) {
 	if got := wait(t, queries, "chosen song search"); got.query != "春日影" {
 		t.Fatalf("searched %q", got.query)
 	}
-	d := a.searches[a.route]
+	if a.route != (route{page: pageSearch, query: "春日影", kind: searchOverview}) {
+		t.Fatalf("opened %+v", a.route)
+	}
+	d := a.searches[route{page: pageSearch, query: "春日影", kind: qqmusic.SearchSongs}]
 	if songs := d.displaySongs(); len(songs) != 0 {
 		t.Fatalf("MID-only candidate exposed as playable: %+v", songs)
 	}
 	d.finishPage(qqmusic.SearchResult{Songs: []qqmusic.Track{{ID: 1, MID: "first"}, {ID: 2, MID: "second"}}}, nil)
 	if songs := d.displaySongs(); len(songs) != 2 || songs[0].ID != 2 || songs[1].ID != 1 {
 		t.Fatalf("resolved selection lost or duplicated: %+v", songs)
+	}
+}
+
+func TestSuggestionSongPlayButton(t *testing.T) {
+	queries := fakeSearch(t)
+	original := searchSuggest
+	searchSuggest = func(context.Context, string) (qqmusic.Suggestions, error) { return qqmusic.Suggestions{}, nil }
+	t.Cleanup(func() { searchSuggest = original })
+	a := newTestApp()
+	a.settings = defaultSettings()
+	t.Cleanup(a.dismissSuggestions)
+	tt := ui.NewTester(a.view, 1200, 800)
+	defer tt.Close()
+	tt.Frame()
+
+	showSongSuggestion := func() {
+		if err := tt.Click("搜索"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("春")
+		tt.Frame()
+		a.suggestions.loading = false
+		a.suggestions.items = suggestionList(qqmusic.Suggestions{
+			Songs: []qqmusic.Track{{ID: 2, MID: "second", Name: "春日影"}},
+		})
+		a.refreshView()
+		tt.Frame()
+	}
+
+	// Clicking the song suggestion itself opens the overview search without playing.
+	showSongSuggestion()
+	if err := tt.Click("单曲：春日影"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := wait(t, queries, "chosen song search"); got.query != "春日影" {
+		t.Fatalf("searched %q", got.query)
+	}
+	if a.route != (route{page: pageSearch, query: "春日影", kind: searchOverview}) {
+		t.Fatalf("opened %+v", a.route)
+	}
+	if a.pl.Current() != nil {
+		t.Fatalf("row click unexpectedly started playback: %+v", a.pl.Current())
+	}
+
+	// Clicking the trailing play button plays the song and opens the overview search.
+	showSongSuggestion()
+	if err := tt.Click("播放：春日影"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := wait(t, queries, "played song search"); got.query != "春日影" {
+		t.Fatalf("searched %q", got.query)
+	}
+	if a.route != (route{page: pageSearch, query: "春日影", kind: searchOverview}) {
+		t.Fatalf("opened %+v", a.route)
+	}
+	if cur := a.pl.Current(); cur == nil || cur.ID != 2 || !a.pl.Playing() {
+		t.Fatalf("play button did not start playback: current=%+v playing=%v", cur, a.pl.Playing())
 	}
 }
