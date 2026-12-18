@@ -1,9 +1,7 @@
 package app
 
 import (
-	"math"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -69,83 +67,5 @@ func TestSearchHeaderKeepsFieldMounted(t *testing.T) {
 	tt.Frame()
 	if a.route != (route{page: pageSearch}) || !a.searchBox.Valid() || a.searchBox.ID() != id {
 		t.Fatalf("clear left route %+v, input %d/%d", a.route, id, a.searchBox.ID())
-	}
-}
-
-// The desktop Search title collapses and expands smoothly, while reduced motion snaps it.
-func TestSearchHeaderCollapseMotion(t *testing.T) {
-	fieldY := func(t *testing.T, tt *ui.Tester) float32 {
-		t.Helper()
-		r, ok := tt.Find("搜索输入框")
-		if !ok {
-			t.Fatal("missing search field")
-		}
-		return r.Y
-	}
-	for _, reduced := range []bool{false, true} {
-		name := "animated"
-		if reduced {
-			name = "reduced"
-		}
-		t.Run(name, func(t *testing.T) {
-			a := catalogApp()
-			a.switchRoot(route{page: pageSearch})
-			a.searched = route{page: pageSearch, query: "MyGO", kind: qqmusic.SearchSongs}
-			tt := ui.NewTester(a.view, 1200, 800)
-			defer tt.Close()
-			tt.SetReduceMotion(reduced)
-			tt.Advance(time.Second)
-			emptyY := fieldY(t, tt)
-			if tt.Animating() || tt.FrameRequested() {
-				t.Fatal("empty Search did not settle")
-			}
-
-			tt.Key(ui.Cmd, ui.KeyF)
-			tt.Frame()
-			resultsAtKey := fieldY(t, tt)
-			if reduced {
-				tt.Advance(80 * time.Millisecond)
-				midY := fieldY(t, tt)
-				tt.Advance(300 * time.Millisecond)
-				finalY := fieldY(t, tt)
-				if finalY >= emptyY || math.Abs(float64(resultsAtKey-finalY)) > 0.5 || math.Abs(float64(midY-finalY)) > 0.5 {
-					t.Fatalf("reduced collapse did not snap: empty %.1f, key %.1f, 80ms %.1f, final %.1f", emptyY, resultsAtKey, midY, finalY)
-				}
-			} else {
-				tt.Advance(80 * time.Millisecond)
-				midY := fieldY(t, tt)
-				tt.Advance(300 * time.Millisecond)
-				finalY := fieldY(t, tt)
-				if finalY >= emptyY || midY <= finalY || midY >= emptyY {
-					t.Fatalf("collapse did not move smoothly: empty %.1f, 80ms %.1f, final %.1f", emptyY, midY, finalY)
-				}
-				if tt.Animating() || tt.FrameRequested() {
-					t.Fatal("collapsed Search did not settle")
-				}
-				resultsAtKey = finalY
-			}
-
-			if err := tt.Click("清除搜索"); err != nil {
-				t.Fatal(err)
-			}
-			expandedAtKey := fieldY(t, tt)
-			tt.Advance(80 * time.Millisecond)
-			midY := fieldY(t, tt)
-			tt.Advance(300 * time.Millisecond)
-			expandedY := fieldY(t, tt)
-			if math.Abs(float64(expandedY-emptyY)) > 0.5 {
-				t.Fatalf("expand did not restore the title: empty %.1f, final %.1f", emptyY, expandedY)
-			}
-			if reduced {
-				if math.Abs(float64(expandedAtKey-emptyY)) > 0.5 || math.Abs(float64(midY-emptyY)) > 0.5 {
-					t.Fatalf("reduced expand did not snap: key %.1f, 80ms %.1f, empty %.1f", expandedAtKey, midY, emptyY)
-				}
-			} else if midY <= resultsAtKey || midY >= expandedY {
-				t.Fatalf("expand did not move smoothly: results %.1f, 80ms %.1f, expanded %.1f", resultsAtKey, midY, expandedY)
-			}
-			if tt.Animating() || tt.FrameRequested() {
-				t.Fatal("expanded Search did not settle")
-			}
-		})
 	}
 }

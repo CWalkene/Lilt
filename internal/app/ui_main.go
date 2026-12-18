@@ -145,7 +145,7 @@ func (a *app) shortcuts() {
 		a.setNowPlaying(false)
 		a.openSearch()
 		c.Post(func() {
-			if a.route.page == pageSearch && a.searchInput != nil {
+			if a.searchInput != nil {
 				a.searchBox.Focus()
 				a.searchInput.SetTextSelection(0, len(a.query))
 			}
@@ -158,10 +158,12 @@ func (a *app) shortcuts() {
 		}
 	})
 	ui.Shortcut(0, ui.KeyEscape, guard(func() {
-		if !a.nowPlaying && a.route.page == pageSearch && a.searchBox.Focused() {
-			a.query = a.route.query
-			if a.searchDraft != nil {
-				a.searchDraft.Set(a.query)
+		if !a.nowPlaying && a.searchBox.Focused() {
+			if a.route.page == pageSearch {
+				a.query = a.route.query
+				if a.searchDraft != nil {
+					a.searchDraft.Set(a.query)
+				}
 			}
 			a.searchFocus.Focus()
 			return
@@ -679,6 +681,17 @@ func (a *app) pageTop() {
 		return s.Px(top)
 	}), ui.LiveOpacity(shown)).DragWindow().
 		Material(glass.ScrollEdge{Hard: true, Background: a.pal.bg})
+	ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Left(func() s.Length {
+		a.viewRevision()
+		if len(a.history) > 0 {
+			return s.Px(62)
+		}
+		return s.Px(pagePad)
+	}), s.Right(140), s.Height(func() s.Length { return s.Px(topBarFor(c)) }), s.Align(s.Center)).PassThrough(true).Children(func() {
+		// Sibling focus target outside search-field so submitting/Escaping clears its FocusWithin ring.
+		ui.Box().Focusable().FocusRing(false).Ref(&a.searchFocus).Style(s.Width(0), s.Height(0))
+		a.searchField()
+	})
 	ui.Show(func() bool {
 		a.viewRevision()
 		return len(a.history) > 0

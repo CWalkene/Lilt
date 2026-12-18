@@ -180,7 +180,7 @@ func suggestionList(res qqmusic.Suggestions) []suggestion {
 			continue
 		}
 		byKind["songs"] = append(byKind["songs"], suggestion{key, t.Name, t.ArtistNames(), "单曲",
-			route{page: pageSearch, query: t.Name, kind: qqmusic.SearchSongs}, &t})
+			route{page: pageSearch, query: t.Name, kind: searchOverview}, &t})
 	}
 	for _, ar := range res.Artists {
 		if ar.ID <= 0 {
@@ -239,14 +239,14 @@ func (a *app) searchField() {
 	// Keep the input flush with field's top, bottom and trailing edges so
 	// cb.Popup (anchored to cb.Input) aligns cleanly under field with Align End.
 	field := ui.Row().Key("search-field").Style(
-		style.Grow(1), style.MinWidth(0), style.Height(40), style.Padding(0, 0, 0, 14), style.Gap(8), style.Radius(999), style.Align(style.Center),
+		style.Width(420), style.Shrink(1), style.MinWidth(0), style.Height(28), style.Padding(0, 0, 0, 11), style.Gap(6), style.Radius(999), style.Align(style.Center),
 		style.Background(restBg), style.BorderWidth(1), style.BorderColor(restBorder),
 		style.Hover(style.Background(hoverBg), style.BorderColor(hoverBorder)),
 		style.FocusWithin(style.Background(focusBg), style.BorderColor(p.accent.Alpha(0.52)),
 			style.Shadow(style.BoxShadow{Spread: 2, Color: p.accent.Alpha(0.15)})),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond}, Colors: true, Shadow: true}))
 	field.Children(func() {
-		ui.Icon(iconSearch).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color {
+		ui.Icon(iconSearch).Style(style.Width(13), style.Height(13), style.TextColor(func() style.Color {
 			if field.FocusWithin() {
 				return p.text
 			}
@@ -259,7 +259,12 @@ func (a *app) searchField() {
 		clearSearch := func() {
 			cb.Close()
 			a.dismissSuggestions()
-			a.show(route{page: pageSearch})
+			if a.route.page == pageSearch {
+				a.show(route{page: pageSearch})
+			} else {
+				a.query = ""
+				a.searchDraft.Set("")
+			}
 			a.searchBox.Focus()
 		}
 		input := cb.Input.Placeholder("搜索")
@@ -282,11 +287,11 @@ func (a *app) searchField() {
 			m.EditItems()
 		})
 		input.Key("search").Ref(&a.searchBox).Label("搜索输入框").Style(
-			style.Grow(1), style.MinWidth(0), style.Height(40), style.Margin(-1, -1, -1, 0),
-			style.BorderWidth(1), style.BorderColor(style.Transparent), style.Padding(0, 34, 0, 0), style.FontSize(14))
+			style.Grow(1), style.MinWidth(0), style.Height(28), style.Margin(-1, -1, -1, 0),
+			style.BorderWidth(1), style.BorderColor(style.Transparent), style.Padding(0, 30, 0, 0), style.FontSize(13))
 		ui.Show(func() bool { return a.searchDraft.Get() != "" }, func() {
-			iconButton(iconX, 13, p.muted, "清除搜索").Style(
-				style.Position(style.Absolute), style.Top(5), style.Right(4), style.Width(28), style.Height(28),
+			iconButton(iconX, 12, p.muted, "清除搜索").Style(
+				style.Position(style.Absolute), style.Top(2), style.Right(2), style.Width(22), style.Height(22),
 			).OnClick(a.action(clearSearch))
 		})
 		ui.OnCleanup(a.dismissSuggestions)
@@ -333,12 +338,28 @@ func (a *app) searchField() {
 						if sg.route.page == pageSearch {
 							value = sg.route.query
 						}
+						openSong := func() {
+							a.searchFor(sg.route)
+							songsRoute := route{page: pageSearch, query: sg.route.query, kind: qqmusic.SearchSongs}
+							if d := a.searches[songsRoute]; d != nil {
+								d.pinned = sg.track
+							}
+						}
+						playSong := func() {
+							if sg.track == nil || sg.track.ID <= 0 || !sg.track.Playable() {
+								return
+							}
+							if cur := a.pl.Current(); cur != nil && cur.ID == sg.track.ID {
+								if !a.pl.Playing() {
+									a.pl.TogglePlay()
+								}
+								return
+							}
+							a.pl.PlayNow(*sg.track)
+						}
 						option(sg.key, value, sg.kind+"："+sg.name, func() {
 							if sg.route.page == pageSearch {
-								a.searchFor(sg.route)
-								if d := a.searches[sg.route]; d != nil {
-									d.pinned = sg.track
-								}
+								openSong()
 								return
 							}
 							a.rememberSearch(q)
@@ -351,6 +372,26 @@ func (a *app) searchField() {
 									musicText(sg.detail).Style(style.FontSize(11.5), style.TextColor(p.muted), style.SingleLine(true))
 								}
 							})
+							if sg.route.page == pageSearch && sg.track != nil && sg.track.ID > 0 && sg.track.Playable() {
+								playHover := radixInk.Alpha(0.10)
+								if p.dark {
+									playHover = radixPaper.Alpha(0.14)
+								}
+								ui.ButtonBase().Key("play").Label("播放："+sg.name).Style(
+									style.Width(20), style.Height(20), style.Radius(999), style.NoShrink(true),
+									style.Align(style.Center), style.Justify(style.Center),
+									style.Background(style.Transparent), style.TextColor(p.faint),
+									style.Hover(style.Background(playHover), style.TextColor(p.text), style.Scale(1.06)),
+									style.Pressed(style.Scale(0.92)),
+									ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
+								).OnClick(a.action(func() {
+									cb.Close()
+									openSong()
+									playSong()
+								})).Children(func() {
+									ui.Icon(iconPlay).Style(style.Width(9), style.Height(9), style.Margin(0, 0, 0, 1))
+								})
+							}
 							ui.Text(sg.kind).Style(style.FontSize(11.5), style.TextColor(p.faint))
 						})
 					}
