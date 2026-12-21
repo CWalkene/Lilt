@@ -253,9 +253,11 @@ func (a *app) show(r route) {
 	a.route = r
 	if r.page == pageSearch {
 		a.query, a.searched = r.query, r
-		if a.searchDraft != nil {
-			a.searchDraft.Set(a.query)
-		}
+	} else {
+		a.query = ""
+	}
+	if a.searchDraft != nil {
+		a.searchDraft.Set(a.query)
 	}
 	a.prunePageStates()
 	if enteringHome {
