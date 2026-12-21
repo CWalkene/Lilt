@@ -14,8 +14,7 @@ import (
 	"lilt/internal/qqmusic"
 )
 
-// Choosing a page suggestion by mouse or keyboard leaves the typed search visible and reusable.
-func TestSuggestionKeepsTypedQuery(t *testing.T) {
+func TestSuggestionClearsTypedQuery(t *testing.T) {
 	old := searchSuggest
 	searchSuggest = func(context.Context, string) (qqmusic.Suggestions, error) { return qqmusic.Suggestions{}, nil }
 	t.Cleanup(func() { searchSuggest = old })
@@ -61,7 +60,7 @@ func TestSuggestionKeepsTypedQuery(t *testing.T) {
 			} else if err := tt.Click(tc.label); err != nil {
 				t.Fatal(err)
 			}
-			if a.route != tc.route || a.query != typed || a.searchDraft.Peek() != typed {
+			if a.route != tc.route || a.query != "" || a.searchDraft.Peek() != "" {
 				t.Fatalf("selection left route=%+v, query=%q, field=%q", a.route, a.query, a.searchDraft.Peek())
 			}
 		})

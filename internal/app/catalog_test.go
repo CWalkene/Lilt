@@ -105,9 +105,23 @@ func TestSearchRootNavigation(t *testing.T) {
 	if !tt.Checked("搜索") || a.route.page != pagePlaylist {
 		t.Fatalf("result opened %+v", a.route)
 	}
+	assertEmptySearch := func() {
+		t.Helper()
+		if a.query != "" || a.searchDraft.Peek() != "" {
+			t.Fatalf("search text persisted on %+v: query=%q, field=%q", a.route, a.query, a.searchDraft.Peek())
+		}
+		if _, found := tt.Find("清除搜索"); found {
+			t.Fatal("clear button remained visible outside search")
+		}
+	}
+	assertEmptySearch()
 	clickNavigation(t, tt, "返回")
 	assertNavigationPosition(t, tt, name, at)
+	if a.searchDraft.Peek() != r.query {
+		t.Fatalf("Back restored search field to %q, want %q", a.searchDraft.Peek(), r.query)
+	}
 	clickNavigation(t, tt, "排行榜")
+	assertEmptySearch()
 	clickNavigation(t, tt, "搜索")
 	assertRoot := func() {
 		t.Helper()
