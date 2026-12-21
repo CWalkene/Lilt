@@ -82,6 +82,7 @@ var backdropShader = sync.OnceValue(func() *shader.Shader { return shader.MustCo
 const flowSource = `package main
 
 var Time float
+var Alpha float
 var Top vec4
 var Foot vec4
 var Shade vec4
@@ -101,6 +102,12 @@ func coverAt(p vec2, size vec2) vec3 {
 func glow(p vec2, t float, phase float) float {
 	center := vec2(0.35*sin(0.36*t + phase), 0.28*sin(0.29*t + 2.0*phase))
 	d := (p - center) / vec2(0.33, 0.39)
+	return exp(-dot(d, d))
+}
+
+func glowPortrait(p vec2, t float, phase float, aspect float) float {
+	center := vec2(0.26*aspect*sin(0.36*t + phase), 0.26*sin(0.29*t + 2.0*phase))
+	d := (p - center) / 0.38
 	return exp(-dot(d, d))
 }
 
@@ -126,12 +133,22 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	size := image0Size()
 	if size.x > 0 {
 		t := Time
+		dims := rectSize()
+		aspect := dims.x / dims.y
 		p := uv - vec2(0.5)
+		if dims.y > dims.x {
+			p *= vec2(aspect, 1.0)
+		}
 		warp := 0.09 * vec2(sin(4.0*p.y + 0.34*t), cos(4.0*p.x - 0.31*t))
 		base := coverAt(rotate(0.91*p + warp, 0.23*t), size)
 		a := glow(p, t, 0.3)
 		b := glow(p, t, 2.4)
 		d := glow(p, t, 4.5)
+		if dims.y > dims.x {
+			a = glowPortrait(p, t, 0.3, aspect)
+			b = glowPortrait(p, t, 2.4, aspect)
+			d = glowPortrait(p, t, 4.5, aspect)
+		}
 		poolWeight := a + b + d
 		lumField := 1.0 - (1.0-a)*(1.0-b)*(1.0-d)
 		sweep := 0.22*t
@@ -160,6 +177,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		shadow := (1.0 - lumField) * (1.0 - luma*luma*(1.0 - 0.65*vivid))
 		tone := 0.44 * luma * (1.45 - 0.45*luma)
 		tone *= restraint * (1.0 - 0.42*vivid*shadow)
+		if dims.y > dims.x {
+			// Match desktop's luminous openness on tall portrait screens while
+			// preserving glare restraint on vivid/bright covers.
+			tone *= 1.0 + 0.14*(1.0 - glare)
+		}
 		gain := 0.88 / (1.0 + 1.50*vivid + 1.05*harsh)
 		angle := vivid * mix(-0.15, (0.18*a - 0.23*d) / max(poolWeight, 0.001), lumField)
 		delta = rotateHue(delta, angle)
@@ -170,7 +192,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	c = mix(c, Shade.rgb, 0.06 * smoothstep(0.25, 0.75, length(uv - vec2(0.5))))
 	pixel := floor(dst.xy)
 	n := dither(pixel) + 2.0*grain(pixel)
-	return vec4(clamp(c + vec3(n / 255.0), vec3(0), vec3(1)), 1)
+	return vec4(clamp(c + vec3(n / 255.0), vec3(0), vec3(1)) * Alpha, Alpha)
 }
 `
 
@@ -267,20 +289,54 @@ func (trail backdropTrail) remaining(now time.Time) float32 {
 	return k * k * k
 }
 
+// flowDrift is the flow's time in seconds, which eases with playback and stops
+// on pause, and how fast it goes: 1 playing, 0 paused or motion disabled.
+type flowDrift struct {
+	drift float64
+	speed float64
+	last  time.Time
+}
+
+// stepFlow freezes immediately when animation is disabled and otherwise eases with playback.
+func (f *flowDrift) stepFlow(now time.Time, playing, animate bool) bool {
+	if !animate {
+		f.speed, f.last = 0, time.Time{}
+		return false
+	}
+	f.stepDrift(now, playing)
+	return f.speed > 0
+}
+
+func (f *flowDrift) stepDrift(now time.Time, playing bool) {
+	dt := now.Sub(f.last).Seconds()
+	if f.last.IsZero() || dt > 0.2 {
+		dt = 1.0 / 30
+	}
+	f.last = now
+	to := 0.0
+	if playing {
+		to = 1
+	}
+	// The drift eases in as the music plays, and glides to a stop.
+	f.speed += (to - f.speed) * min(1, 2.5*dt)
+	if math.Abs(to-f.speed) < 0.005 {
+		f.speed = to
+	}
+	f.drift += f.speed * dt
+}
+
 // backdropCache is the backdrop as last painted, and where the fog's
 // drift and its pulse are.
 type backdropCache struct {
-	canvas   *ui.Canvas
-	before   *ui.Canvas // the most recently retired canvas, while it fades
-	trails   []backdropTrail
-	art      *artwork
-	tint     mygostyle.Color
-	style    string
-	at       time.Time // when it was painted
-	drift    float64   // the clouds' time, in seconds, which stops on pause
-	speed    float64   // how fast drift goes: 1 playing, 0 paused
+	canvas *ui.Canvas
+	before *ui.Canvas // the most recently retired canvas, while it fades
+	trails []backdropTrail
+	art    *artwork
+	tint   mygostyle.Color
+	style  string
+	at     time.Time // when it was painted
+	flowDrift
 	level    barState
-	last     time.Time
 	uniforms map[string]any
 }
 
@@ -467,40 +523,12 @@ func (a *app) backdropWithOpacity(art *artwork, tint mygostyle.Color, opacity *u
 	})
 }
 
-// stepFlow freezes immediately when animation is disabled and otherwise eases with playback.
-func (bd *backdropCache) stepFlow(now time.Time, playing, animate bool) bool {
-	if !animate {
-		bd.speed, bd.last = 0, time.Time{}
-		return false
-	}
-	bd.stepDrift(now, playing)
-	return bd.speed > 0
-}
-
 // step moves the drift and the pulse on to now, and reports whether
 // either still moves.
 func (bd *backdropCache) step(now time.Time, playing bool, lv [player.Bands]float32, live bool) bool {
 	bd.stepDrift(now, playing)
 	bd.level.step(now, lv, live)
 	return bd.speed > 0 || bd.level.group(0, 6) > 0.004
-}
-
-func (bd *backdropCache) stepDrift(now time.Time, playing bool) {
-	dt := now.Sub(bd.last).Seconds()
-	if bd.last.IsZero() || dt > 0.2 {
-		dt = 1.0 / 30
-	}
-	bd.last = now
-	to := 0.0
-	if playing {
-		to = 1
-	}
-	// The drift eases in as the music plays, and glides to a stop.
-	bd.speed += (to - bd.speed) * min(1, 2.5*dt)
-	if math.Abs(to-bd.speed) < 0.005 {
-		bd.speed = to
-	}
-	bd.drift += bd.speed * dt
 }
 
 // drawBackdrop paints the still backdrop in r.
@@ -528,6 +556,15 @@ func drawFlow(p *ui.Painter, r ui.Rect, art *artwork, tint mygostyle.Color, drif
 }
 
 func drawFlowInto(p *ui.Painter, r ui.Rect, art *artwork, tint mygostyle.Color, drift float32, uniforms map[string]any) {
+	drawFlowWithAlpha(p, r, art, tint, drift, 1, uniforms)
+}
+
+// drawFlowWithAlpha paints the flow at drift seconds with alpha, for surfaces
+// such as the mobile player that crossfade directly instead of through a canvas.
+func drawFlowWithAlpha(p *ui.Painter, r ui.Rect, art *artwork, tint mygostyle.Color, drift, alpha float32, uniforms map[string]any) {
+	if alpha <= 0 {
+		return
+	}
 	top, foot := backdropColors(tint)
 	var blurred *ui.Bitmap
 	if art != nil {
@@ -535,6 +572,7 @@ func drawFlowInto(p *ui.Painter, r ui.Rect, art *artwork, tint mygostyle.Color, 
 	}
 	clear(uniforms)
 	uniforms["Time"] = drift
+	uniforms["Alpha"] = alpha
 	uniforms["Top"] = top
 	uniforms["Foot"] = foot
 	uniforms["Shade"] = radixInk.Alpha(0.22)

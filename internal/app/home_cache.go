@@ -249,6 +249,7 @@ func (a *app) applyHomeSnapshot(gen int, profile *qqmusic.Profile, catalog playe
 		state.shelvesAt = feed.SongShelvesAt
 	}
 	a.homeErr = ""
+	a.applyMobileRefreshPending()
 	a.refreshHomeNeeds()
 }
 
@@ -433,6 +434,7 @@ func (a *app) homeRecommendedAnswered(gen int, uid int64, at time.Time, items []
 }
 
 func (a *app) settleHome() {
+	defer a.settleMobileRefresh()
 	st := &a.homeCache
 	loading := st.fetchingFeatured || st.fetchingCharts || st.fetchingDaily || st.fetchingRecommended || st.fetchingShelves
 	if !loading && st.hydrated && a.homeAccount != nil && a.profile == nil && a.accountRestore.loading {
@@ -470,6 +472,17 @@ func (a *app) applyHomePending() {
 	}
 }
 
+// forceRefreshHomeCatalog marks the public catalog and recommended playlists
+// stale so refreshHomeNeeds fetches them again while keeping what is shown.
+func (a *app) forceRefreshHomeCatalog() {
+	st := &a.homeCache
+	if !st.hydrated || st.hydrating {
+		return
+	}
+	st.featuredAt, st.chartsAt, st.playlistsAt = time.Time{}, time.Time{}, time.Time{}
+	a.refreshHomeNeeds()
+}
+
 func (a *app) freshenHome() {
 	if !a.homeCache.hydrated {
 		if a.accountRestore.loading && a.homeAccount == nil && a.profile == nil {
@@ -490,6 +503,7 @@ func (a *app) discardHomePreview() {
 	a.profile = nil
 	a.profileVerified = false
 	a.homeCache = homeCacheState{}
+	a.resetMobileRefresh()
 	a.daily = nil
 	a.recPlaylists = nil
 	a.homeErr = ""

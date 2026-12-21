@@ -9,6 +9,7 @@ import (
 	_ "image/png"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	_ "golang.org/x/image/webp"
 
+	"lilt/internal/localmusic"
 	"lilt/internal/qqmusic"
 )
 
@@ -68,21 +70,22 @@ type artCache struct {
 	// gone are the covers dropped, for as long as something else holds
 	// them: Now Playing keeps the cover it shows, which comes back as it
 	// was rather than loading again.
-	gone       map[string]weak.Pointer[artwork]
-	busy       map[string]*artRequest
-	queue      []*artRequest // least to most recently requested
-	dropped    map[string]struct{}
-	active     int
-	failed     map[string]*artwork
-	watches    map[string]*artWatch
-	diskWrites chan struct{}
-	post       func(func())
-	fetch      func(string) ([]byte, error)
-	disk       coverDiskCache
-	release    func(*ui.Bitmap)
-	now        func() time.Time
-	size       int // the bytes the covers in art keep
-	limit      int
+	gone         map[string]weak.Pointer[artwork]
+	busy         map[string]*artRequest
+	queue        []*artRequest // least to most recently requested
+	dropped      map[string]struct{}
+	active       int
+	failed       map[string]*artwork
+	watches      map[string]*artWatch
+	diskWrites   chan struct{}
+	post         func(func())
+	fetch        func(string) ([]byte, error)
+	disk         coverDiskCache
+	offlineCover func(url string) ([]byte, bool)
+	release      func(*ui.Bitmap)
+	now          func() time.Time
+	size         int // the bytes the covers in art keep
+	limit        int
 }
 
 type artWatch struct {
@@ -306,25 +309,47 @@ func (c *artCache) start(request *artRequest) {
 	if a != nil {
 		ready, data = a.ready, a.data
 	}
-	fetch, disk := c.fetch, c.disk
+	fetch, disk, offline := c.fetch, c.disk, c.offlineCover
 	go func() {
 		var result *artwork
 		var err error
 		if a == nil {
-			if disk != nil {
-				if cached, ok := disk.LookupCover(url); ok {
-					result, err = decodeArt(cached, artNeeds(request.want.Load()))
-					if err != nil {
-						disk.DropCover(url)
+			if _, _, local := localmusic.ParseLocalCoverURL(url); local {
+				localData, readErr := localmusic.ReadLocalCoverURL(url)
+				if readErr == nil {
+					result, err = decodeArt(localData, artNeeds(request.want.Load()))
+				} else {
+					err = readErr
+				}
+			} else {
+				served := false
+				if offline != nil && (strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")) {
+					if cached, ok := offline(url); ok && len(cached) > 0 {
+						result, err = decodeArt(cached, artNeeds(request.want.Load()))
+						if err == nil {
+							served = true
+						} else {
+							result, err = nil, nil
+						}
 					}
 				}
-			}
-			if result == nil {
-				data, err = fetch(url)
-				if err == nil {
-					result, err = decodeArt(data, artNeeds(request.want.Load()))
-					if err == nil {
-						c.persist(disk, url, result.data)
+				if !served {
+					if disk != nil {
+						if cached, ok := disk.LookupCover(url); ok {
+							result, err = decodeArt(cached, artNeeds(request.want.Load()))
+							if err != nil {
+								disk.DropCover(url)
+							}
+						}
+					}
+					if result == nil {
+						data, err = fetch(url)
+						if err == nil {
+							result, err = decodeArt(data, artNeeds(request.want.Load()))
+							if err == nil {
+								c.persist(disk, url, result.data)
+							}
+						}
 					}
 				}
 			}

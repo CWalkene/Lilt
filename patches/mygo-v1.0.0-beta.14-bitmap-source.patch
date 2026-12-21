@@ -1,0 +1,50 @@
+diff --git a/ui/bitmap.go b/ui/bitmap.go
+index d83663e..63398b1 100644
+--- a/ui/bitmap.go
++++ b/ui/bitmap.go
+@@ -59,6 +59,18 @@ func weakOf[T any, P interface {
+ 	}
+ }
+ 
++// DecodeBitmapWithImage also returns the decoder's source image for analysis.
++// The source keeps its original orientation; the bitmap follows EXIF as usual.
++// Neither the source pixels nor data may be changed. The bitmap retains only
++// data for restoration after ReleasePixels, not the source image.
++func DecodeBitmapWithImage(data []byte) (*Bitmap, image.Image, error) {
++	s, img, err := decodeImageWithSource(data)
++	if err != nil {
++		return nil, nil, err
++	}
++	return &Bitmap{img: s, w: s.W, h: s.H, remake: func() (*scene.Image, error) { return decodeImage(data) }}, img, nil
++}
++
+ // DecodeBitmapScaled decodes as DecodeBitmap, to a bitmap no longer on
+ // either side than maxSide pixels: a list of thumbnails of photos holds
+ // the memory of its thumbnails, not of its photos. It does not enlarge.
+@@ -141,18 +153,23 @@ func shrinkTo(s *scene.Image, w, h int) *scene.Image {
+ // decodeImage decodes the bytes to a premultiplied RGBA bitmap, upright
+ // as a JPEG's EXIF orientation says.
+ func decodeImage(data []byte) (*scene.Image, error) {
++	s, _, err := decodeImageWithSource(data)
++	return s, err
++}
++
++func decodeImageWithSource(data []byte) (*scene.Image, image.Image, error) {
+ 	if pngTooShort(data) {
+-		return nil, png.FormatError("not enough pixel data")
++		return nil, nil, png.FormatError("not enough pixel data")
+ 	}
+ 	img, _, err := image.Decode(bytes.NewReader(data))
+ 	if err != nil {
+-		return nil, err
++		return nil, nil, err
+ 	}
+ 	s := scene.NewImage(img)
+ 	if o := exifOrientation(data); o > 1 {
+ 		s = orient(s, o)
+ 	}
+-	return s, nil
++	return s, img, nil
+ }
+ 
+ // maxDeflateRatio is the most a deflate stream inflates by: a match of

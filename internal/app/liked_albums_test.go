@@ -331,6 +331,30 @@ func TestAlbumHeartRetriesUnknownStatus(t *testing.T) {
 	}
 }
 
+// A long album name used to wrap and center the shorter card, pushing its cover and metadata out of alignment.
+func TestAlbumGridKeepsLongNamesOnOneLine(t *testing.T) {
+	a := likedAlbumsApp()
+	a.mobile = true
+	longName := "东方之珠I 来自你 来自我 来自他 特别加长版本专辑名称"
+	a.likedAlbums.albums = []qqmusic.AlbumProfile{
+		{Album: qqmusic.Album{ID: 8, Name: longName}, Artists: []qqmusic.Artist{{Name: "Long Artist"}}},
+		{Album: qqmusic.Album{ID: 9, Name: "短专辑"}, Artists: []qqmusic.Artist{{Name: "Short Artist"}}},
+	}
+	a.route = route{page: pageLikedAlbums}
+	tt := ui.NewTester(a.view, 390, 844)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	tt.Frame()
+	longMeta, okLong := tt.Find("Long Artist")
+	shortMeta, okShort := tt.Find("Short Artist")
+	if !okLong || !okShort {
+		t.Fatalf("album metadata missing: long=%v short=%v", okLong, okShort)
+	}
+	if math.Abs(float64(longMeta.Y-shortMeta.Y)) > 0.5 {
+		t.Fatalf("album rows misaligned by wrapped title: long meta %+v, short meta %+v", longMeta, shortMeta)
+	}
+}
+
 // With NM_FRAMES set, saves both liked tabs in both appearances to inspect their shared header and content alignment.
 func TestLikedAlbumFrames(t *testing.T) {
 	dir := os.Getenv("NM_FRAMES")
@@ -366,16 +390,17 @@ func TestLibraryTabsAnimateSelection(t *testing.T) {
 		prepare func(*app)
 		open    route
 		next    string
+		key     segmentKey
 	}{
-		{"liked", likedAlbumsApp, nil, route{page: pagePlaylist, id: 7}, "专辑"},
+		{"liked", likedAlbumsApp, nil, route{page: pagePlaylist, id: 7}, "专辑", segmentLiked},
 		{"liked loading", likedAlbumsApp, func(a *app) {
 			delete(a.playlists, 7)
 			a.loadingPl[7] = true
-		}, route{page: pagePlaylist, id: 7, tab: 1}, "单曲"},
-		{"purchased", purchasedApp, nil, route{page: pagePurchased, tab: purchasedAlbums}, "单曲"},
+		}, route{page: pagePlaylist, id: 7, tab: 1}, "单曲", segmentLiked},
+		{"purchased", purchasedApp, nil, route{page: pagePurchased, tab: purchasedAlbums}, "单曲", segmentPurchased},
 		{"purchased loading", purchasedApp, func(a *app) {
 			a.purchased[purchasedSongs] = &purchasedData{page: paged{loading: true}}
-		}, route{page: pagePurchased, tab: purchasedAlbums}, "单曲"},
+		}, route{page: pagePurchased, tab: purchasedAlbums}, "单曲", segmentPurchased},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -388,18 +413,18 @@ func TestLibraryTabsAnimateSelection(t *testing.T) {
 			tester.Advance(time.Second)
 			tester.Frame()
 			tester.Advance(time.Second)
-			before := a.collectionTabs.Peek()
 			if err := tester.Click(tt.next); err != nil {
 				t.Fatal(err)
 			}
-			target := float32(a.route.tab)
-			if target == before || a.collectionTabs.Peek() == target {
-				t.Fatalf("tab selection snapped from %g to %g", before, target)
+			target := a.route.tab
+			slide := a.segmentSlides[tt.key]
+			if slide == nil || !slide.pending || slide.to != target {
+				t.Fatalf("tab selection did not start a slide: %+v", slide)
 			}
 			tester.Advance(400 * time.Millisecond)
 			tester.Frame()
-			if got := a.collectionTabs.Peek(); got != target {
-				t.Fatalf("tab selection settled at %g, want %g", got, target)
+			if slide.pending {
+				t.Fatal("tab selection did not settle")
 			}
 		})
 	}

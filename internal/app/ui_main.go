@@ -46,18 +46,6 @@ func (a *app) mainView() {
 		a.viewRevision()
 		return a.pal.dark
 	}
-	tabs := ui.NewAnimated(float32(a.route.tab), segmentMotion)
-	a.collectionTabs = tabs
-	ui.Watch(func() route {
-		a.viewRevision()
-		return a.route
-	}, func(next, prev route) {
-		if next.page == prev.page && next.id == prev.id {
-			tabs.Set(float32(next.tab))
-		} else {
-			tabs.Jump(float32(next.tab))
-		}
-	})
 	a.shortcuts()
 	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Hidden(func() bool {
@@ -119,7 +107,7 @@ func (a *app) mainView() {
 	})
 	ui.Watch(a.viewRevision, func(_, _ uint64) {
 		if a.toast != "" {
-			c.Toast(a.toast)
+			a.showToast(c, a.toast)
 			a.toast = ""
 		}
 		a.syncWindows()
@@ -150,7 +138,7 @@ func (a *app) shortcuts() {
 		})
 	}))
 	ui.Shortcut(0, ui.KeySpace, func() {
-		if !a.cacheMoving && !a.searchBox.Focused() && !a.settingsPane.FocusWithin() &&
+		if !a.cacheMoving && !a.login.open && !a.searchBox.Focused() && !a.settingsPane.FocusWithin() &&
 			!a.lyricsSizeOpen && !a.lyricsSizeTrigger.Focused() && !a.square.tagsOpen && !a.square.tagsTrigger.Focused() {
 			a.pl.TogglePlay()
 		}
@@ -250,8 +238,10 @@ func (a *app) show(r route) {
 	if a.route.page == pageSquare && r.page != pageSquare {
 		a.square.tagsOpen = false
 	}
-	if a.route.page == pageDownloads && (r.page != pageDownloads || r.tab != a.route.tab) {
-		a.resetDownloadSelection()
+	if a.route.page != r.page || a.route.id != r.id {
+		for _, slide := range a.segmentSlides {
+			slide.pending = false
+		}
 	}
 	enteringHome := a.route.page != pageHome && r.page == pageHome
 	a.route = r
@@ -281,6 +271,8 @@ func (a *app) load(r route) {
 		if r.tab == 1 && a.isLikedPlaylist(r.id) {
 			a.loadLikedAlbums(false)
 		}
+	case pageLikedAlbums:
+		a.loadLikedAlbums(false)
 	case pageSearch:
 		a.loadSearch(r, false)
 	case pageArtist:
@@ -293,6 +285,13 @@ func (a *app) load(r route) {
 		a.loadPurchased(r.tab, false)
 	case pageSettings:
 		a.measureCache()
+		if a.mobile {
+			a.mobileEnterSettings()
+		}
+	case pageLibrary:
+		if a.mobile {
+			a.mobileEnterLibrary()
+		}
 	case pageSquare:
 		a.loadSquare()
 	}
@@ -390,13 +389,14 @@ func (a *app) sidebar() {
 				a.navItem(iconSearch, iconSearchActive, "搜索", route{page: pageSearch}, allowHover, navGlide)
 				a.navItem(iconRadio, iconRadioActive, "电台", route{page: pageFM}, allowHover, navGlide)
 				a.navItem(iconCharts, iconChartsActive, "排行榜", route{page: pageCharts}, allowHover, navGlide)
-				a.navItem(iconPurchased, iconPurchasedActive, "已购音乐", route{page: pagePurchased, tab: purchasedAlbums}, allowHover, navGlide)
+				a.navItem(iconRecent, iconRecentActive, "最近播放", route{page: pageRecent}, allowHover, navGlide)
 				_, activeDownloads, _ := a.downloadCounts()
-				dlLabel := "下载"
+				localLabel := "本地与下载"
 				if activeDownloads > 0 {
-					dlLabel = fmt.Sprintf("下载 (%d)", activeDownloads)
+					localLabel = fmt.Sprintf("本地与下载 (%d)", activeDownloads)
 				}
-				a.navItem(iconDownload, iconDownload, dlLabel, route{page: pageDownloads, tab: downloadsTabDone}, allowHover, navGlide)
+				a.navItem(iconDownload, iconDownloadActive, localLabel, route{page: pageLocal}, allowHover, navGlide)
+				a.navItem(iconPurchased, iconPurchasedActive, "已购音乐", route{page: pagePurchased, tab: purchasedAlbums}, allowHover, navGlide)
 				a.myPlaylists("我的歌单", a.mine, true, &a.mineCollapsed, allowHover, navGlide)
 				a.myPlaylists("收藏的歌单", a.saved, false, &a.savedCollapsed, allowHover, navGlide)
 			})
@@ -575,7 +575,7 @@ const pageGap = 12
 // bottom: pages pad their content by it, and scroll under the bars.
 func (a *app) insets() (top, bottom float32) {
 	if a.mobile {
-		return 0, a.mobileBottomInset()
+		return a.mobileInsets()
 	}
 	if a.route.page == pageSearch {
 		return 0, playerBarHeight
@@ -731,6 +731,12 @@ func (a *app) renderContent() {
 		a.chartsPage()
 	case pagePlaylist:
 		a.playlistPage()
+	case pageLikedAlbums:
+		a.likedAlbumsPage()
+	case pageRecent:
+		a.recentPage()
+	case pageLocal:
+		a.localPage()
 	case pageSearch:
 		a.searchPage()
 	case pageFM:
@@ -750,7 +756,8 @@ func (a *app) renderContent() {
 	case pageSquare:
 		a.squarePage()
 	case pageDownloads:
-		a.downloadsPage()
+		a.route.page = pageLocal
+		a.localPage()
 	}
 }
 

@@ -82,6 +82,18 @@ func TestSongShelfPlayback(t *testing.T) {
 	}
 }
 
+// Official shelf headings used to show full-width corner quotes around the seed name.
+func TestSongShelfTitleDropsCornerQuotes(t *testing.T) {
+	a := songShelfApp()
+	a.songShelves.shelves[0].Title = "听「马頔」的也在听"
+	tt := ui.NewTester(a.view, 1200, 800)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasExactText("听马頔的也在听") {
+		t.Fatal("shelf heading kept its corner quotes")
+	}
+}
+
 // A click during a new account's cache read used to lose the request or leave the refresh button stuck.
 func TestSongShelfRefreshWaitsForHomeCache(t *testing.T) {
 	real := readSongShelves
@@ -525,10 +537,10 @@ func TestSongShelfLikeAndMenu(t *testing.T) {
 	if err := tt.RightClick(shelf.Tracks[0].Name); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.ChooseMenuItem("复制链接"); err != nil {
+	if err := tt.ChooseMenuItem("复制歌名"); err != nil {
 		t.Fatal(err)
 	}
-	if copied != shelf.Tracks[0].URL() || a.pl.Current() != nil {
+	if copied != shelf.Tracks[0].Name || a.pl.Current() != nil {
 		t.Fatal("the shelf menu used the wrong song or an auxiliary action started playback")
 	}
 }

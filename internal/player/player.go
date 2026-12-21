@@ -5,12 +5,16 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
 
+	"lilt/internal/localmusic"
 	"lilt/internal/lyrics"
 	"lilt/internal/qqmusic"
 )
@@ -40,8 +44,25 @@ type Player struct {
 	Normalize func() string
 	// PlaybackFade reports whether playback operations should fade.
 	PlaybackFade func() bool
+	// Media receives what the system's media controls show. Nil uses
+	// MyGo's cross-platform integration.
+	Media Media
 	// Cache keeps the songs played, if set.
 	Cache *Cache
+	// Offline returns a downloaded file for a track, preferred over the
+	// song cache and network stream.
+	Offline func(id int64) (path string, ok bool)
+	// OfflineCover returns a downloaded cover for a track, preferred over
+	// the cover cache and network.
+	OfflineCover func(t qqmusic.Track) (cover []byte, ok bool)
+	// OfflineLyrics returns downloaded lyrics for a track, preferred over
+	// the lyrics cache and network.
+	OfflineLyrics func(id int64) (lrc, trans, timed string, ok bool)
+	// OfflineLoudness returns downloaded loudness for a track, preferred
+	// over the network.
+	OfflineLoudness func(id int64) (qqmusic.Loudness, bool)
+	// LocalLyrics returns lyrics for an imported local track.
+	LocalLyrics func(ctx context.Context, t qqmusic.Track) (lrc, trans, timed string, ok bool)
 	// Changed, if set, hears that what plays, where it is or whether it
 	// plays changed.
 	Changed func()
@@ -198,14 +219,14 @@ func (p *Player) sync() {
 		defer p.Changed()
 	}
 	if p.track == nil {
-		mygo.NowPlaying.Clear()
+		p.media().Clear()
 		return
 	}
 	state := mygo.PlaybackPaused
 	if p.playing {
 		state = mygo.PlaybackPlaying
 	}
-	mygo.NowPlaying.SetPlayback(state, p.Position())
+	p.media().SetPlayback(state, p.Position())
 }
 
 // announce shows the system the track, and its cover once loaded.
@@ -214,7 +235,7 @@ func (p *Player) announce(t *qqmusic.Track, artwork []byte) {
 	if p.playing {
 		state = mygo.PlaybackPlaying
 	}
-	mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+	p.media().Show(MediaInfo{
 		Title:    t.Name,
 		Artist:   t.ArtistNames(),
 		Album:    t.Album.Name,
@@ -770,8 +791,22 @@ func (p *Player) SetVolume(v float64) {
 // RefreshGain applies a changed normalization setting to the current song.
 func (p *Player) RefreshGain() {
 	p.applyGain()
-	if p.Normalize == nil || p.Normalize() == NormalizeOff || p.info == nil || p.track == nil {
+	if p.Normalize == nil || p.Normalize() == NormalizeOff || p.info == nil || p.track == nil || p.track.ID < 0 {
 		return
+	}
+	if t := p.track; t.ID > 0 {
+		if t.Volume != nil {
+			p.info = withLoudness(p.info, *t.Volume)
+			p.applyGain()
+			return
+		}
+		if p.OfflineLoudness != nil {
+			if v, ok := p.OfflineLoudness(t.ID); ok {
+				p.info = withLoudness(p.info, v)
+				p.applyGain()
+				return
+			}
+		}
 	}
 	// Enabling mid-song fetches measurements without restarting playback.
 	t, gen := *p.track, p.gen
@@ -932,21 +967,57 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 	}
 
 	cache := p.Cache
+	offlineCover := p.OfflineCover
+	offlineLyrics := p.OfflineLyrics
 	coverURL := qqmusic.Sized(t.Album.PicURL, 600)
 	if coverURL != "" {
-		fetch := fetchCover
-		go func() {
-			var cover []byte
-			var err error
-			if cached, ok := cache.LookupCover(coverURL); ok {
-				cover = cached
-			} else {
-				cover, err = fetch(trackCtx, coverURL)
-				if err == nil && trackCtx.Err() == nil {
-					cache.KeepCover(coverURL, cover)
+		if _, _, local := localmusic.ParseLocalCoverURL(coverURL); local {
+			go func() {
+				cover, err := localmusic.ReadLocalCoverURL(coverURL)
+				if err == nil && len(cover) > 0 {
+					p.post(func() {
+						if trackCtx.Err() == nil && gen == p.gen {
+							p.announce(&t, cover)
+						}
+					})
 				}
-			}
-			if err == nil && len(cover) > 0 {
+			}()
+		} else if t.ID > 0 || strings.HasPrefix(coverURL, "http://") || strings.HasPrefix(coverURL, "https://") {
+			fetch := fetchCover
+			go func() {
+				var cover []byte
+				var err error
+				if t.ID > 0 && offlineCover != nil {
+					if saved, ok := offlineCover(t); ok && len(saved) > 0 {
+						cover = saved
+					}
+				}
+				if len(cover) == 0 {
+					if cache != nil {
+						if cached, ok := cache.LookupCover(coverURL); ok {
+							cover = cached
+						} else {
+							cover, err = fetch(trackCtx, coverURL)
+							if err == nil && trackCtx.Err() == nil {
+								cache.KeepCover(coverURL, cover)
+							}
+						}
+					} else {
+						cover, err = fetch(trackCtx, coverURL)
+					}
+				}
+				if err == nil && len(cover) > 0 {
+					p.post(func() {
+						if trackCtx.Err() == nil && gen == p.gen {
+							p.announce(&t, cover)
+						}
+					})
+				}
+			}()
+		}
+	} else if t.ID > 0 && offlineCover != nil {
+		go func() {
+			if cover, ok := offlineCover(t); ok && len(cover) > 0 {
 				p.post(func() {
 					if trackCtx.Err() == nil && gen == p.gen {
 						p.announce(&t, cover)
@@ -957,10 +1028,28 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 	}
 
 	lyricsForTrack := songLyrics
+	localLyrics := p.LocalLyrics
 	go func() {
 		var lrc, trans, timed string
 		var err error
-		if cached, ok := cache.LookupLyrics(t.ID); ok {
+		offline := false
+		if t.ID > 0 && offlineLyrics != nil {
+			if gotLRC, gotTrans, gotTimed, ok := offlineLyrics(t.ID); ok {
+				lrc, trans, timed = gotLRC, gotTrans, gotTimed
+				offline = true
+			}
+		}
+		if t.ID < 0 {
+			if localLyrics != nil {
+				var ok bool
+				lrc, trans, timed, ok = localLyrics(trackCtx, t)
+				if !ok {
+					lrc, trans, timed = "", "", ""
+				}
+			}
+		} else if offline {
+			// Downloaded lyrics need neither the playback cache nor the network.
+		} else if cached, ok := cache.LookupLyrics(t.ID); ok {
 			lrc, trans, timed = cached.LRC, cached.Translation, cached.Timed
 		} else {
 			lrc, trans, timed, err = lyricsForTrack(trackCtx, t.ID)
@@ -991,7 +1080,7 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 	normalize := p.Normalize != nil && p.Normalize() != NormalizeOff
 	ctx, cancel := context.WithCancel(trackCtx)
 	go func() {
-		info, s, loudness, err := openTrack(ctx, cache, t, level, normalize)
+		info, s, loudness, err := openTrackWithOffline(ctx, cache, p.Offline, p.OfflineLoudness, t, level, normalize)
 		p.post(func() {
 			if ctx.Err() != nil {
 				if s != nil {
@@ -1071,21 +1160,86 @@ const loudnessWait = 50 * time.Millisecond
 // openTrack opens track t's audio at level: kept in the cache, or else
 // streamed into it, and kept once it has all come in.
 func openTrack(ctx context.Context, cache *Cache, t qqmusic.Track, level string, normalize bool) (*qqmusic.Stream, stream, <-chan *qqmusic.Loudness, error) {
+	return openTrackWithOffline(ctx, cache, nil, nil, t, level, normalize)
+}
+
+func openTrackWithOffline(ctx context.Context, cache *Cache, offline func(int64) (string, bool), offlineLoudness func(int64) (qqmusic.Loudness, bool), t qqmusic.Track, level string, normalize bool) (*qqmusic.Stream, stream, <-chan *qqmusic.Loudness, error) {
+	if t.ID < 0 {
+		return openLocalTrack(ctx, offline, t, level)
+	}
 	// Resolve loudness while the audio opens, including for songs already on
-	// disk. A failed metadata request leaves the stream's gain unchanged.
+	// disk. Downloaded measurements avoid the metadata request; a failed
+	// metadata request leaves the stream's gain unchanged.
+	var localLoudness *qqmusic.Loudness
 	var loudness <-chan *qqmusic.Loudness
 	if normalize {
-		result := make(chan *qqmusic.Loudness, 1)
-		loudness = result
-		fetch := songLoudness
-		go func() {
-			v, err := fetch(ctx, t)
-			if err != nil {
-				result <- nil
-				return
+		if t.ID > 0 {
+			if t.Volume != nil {
+				v := *t.Volume
+				localLoudness = &v
+			} else if offlineLoudness != nil {
+				if v, ok := offlineLoudness(t.ID); ok {
+					localLoudness = &v
+				}
 			}
-			result <- &v
-		}()
+		}
+		if localLoudness == nil {
+			result := make(chan *qqmusic.Loudness, 1)
+			loudness = result
+			fetch := songLoudness
+			go func() {
+				v, err := fetch(ctx, t)
+				if err != nil {
+					result <- nil
+					return
+				}
+				result <- &v
+			}()
+		}
+	}
+	finish := func(dl *download, info *qqmusic.Stream) (*qqmusic.Stream, stream, <-chan *qqmusic.Loudness, error) {
+		if localLoudness != nil {
+			info = withLoudness(info, *localLoudness)
+		}
+		s, err := openStream(dl, t.Duration)
+		if err != nil {
+			dl.Close()
+			return nil, nil, nil, err
+		}
+		if loudness != nil {
+			timer := time.NewTimer(loudnessWait)
+			defer timer.Stop()
+			select {
+			case v := <-loudness:
+				if v != nil {
+					info = withLoudness(info, *v)
+				}
+				loudness = nil
+			case <-timer.C:
+			case <-ctx.Done():
+				s.Close()
+				return nil, nil, nil, ctx.Err()
+			}
+		}
+		return info, s, loudness, nil
+	}
+	if offline != nil {
+		if path, ok := offline(t.ID); ok {
+			if f, err := os.Open(path); err == nil {
+				stat, statErr := f.Stat()
+				if statErr == nil && stat.Mode().IsRegular() && stat.Size() > 0 {
+					ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+					info := &qqmusic.Stream{Size: stat.Size(), Type: ext, Level: level}
+					dl := opened(f, stat.Size())
+					if got, s, late, err := finish(dl, info); err == nil {
+						return got, s, late, nil
+					}
+					// A damaged download falls through to the cache or network.
+				} else {
+					f.Close()
+				}
+			}
+		}
 	}
 	dl, info, ok := cache.lookup(t.ID, level)
 	if !ok {
@@ -1096,27 +1250,58 @@ func openTrack(ctx context.Context, cache *Cache, t qqmusic.Track, level string,
 		}
 		dl = cache.download(ctx, t.ID, info)
 	}
+	return finish(dl, info)
+}
+
+var (
+	errLocalAudioNotFound   = errors.New("找不到本地音频文件")
+	errLocalAudioUnreadable = errors.New("无法读取本地音频文件")
+)
+
+func openLocalTrack(ctx context.Context, offline func(int64) (string, bool), t qqmusic.Track, level string) (*qqmusic.Stream, stream, <-chan *qqmusic.Loudness, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	if offline == nil {
+		return nil, nil, nil, errLocalAudioNotFound
+	}
+	path, ok := offline(t.ID)
+	if !ok || path == "" {
+		return nil, nil, nil, errLocalAudioNotFound
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil, errLocalAudioNotFound
+		}
+		return nil, nil, nil, errLocalAudioUnreadable
+	}
+	stat, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, nil, nil, errLocalAudioUnreadable
+	}
+	if !stat.Mode().IsRegular() {
+		file.Close()
+		return nil, nil, nil, errLocalAudioNotFound
+	}
+	if stat.Size() <= 0 {
+		file.Close()
+		return nil, nil, nil, errLocalAudioUnreadable
+	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+	if ext != "flac" && ext != "mp3" && ext != "wav" {
+		file.Close()
+		return nil, nil, nil, errLocalAudioUnreadable
+	}
+	dl := opened(file, stat.Size())
+	info := &qqmusic.Stream{Size: stat.Size(), Type: ext, Level: level}
 	s, err := openStream(dl, t.Duration)
 	if err != nil {
 		dl.Close()
-		return nil, nil, nil, err
+		return nil, nil, nil, errLocalAudioUnreadable
 	}
-	if loudness != nil {
-		timer := time.NewTimer(loudnessWait)
-		defer timer.Stop()
-		select {
-		case v := <-loudness:
-			if v != nil {
-				info = withLoudness(info, *v)
-			}
-			loudness = nil
-		case <-timer.C:
-		case <-ctx.Done():
-			s.Close()
-			return nil, nil, nil, ctx.Err()
-		}
-	}
-	return info, s, loudness, nil
+	return info, s, nil, nil
 }
 
 var (

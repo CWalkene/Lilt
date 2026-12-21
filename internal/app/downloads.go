@@ -6,1235 +6,1315 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/egoist/mygo"
 
-	"lilt/internal/audiotag"
-	"lilt/internal/network"
+	"lilt/internal/player"
 	"lilt/internal/qqmusic"
 )
 
 const (
-	maxConcurrentDownloads = 3
-	downloadProgressTick   = 120 * time.Millisecond
+	downloadsVersion       = 2
+	downloadsDirName       = "downloads"
+	downloadsLyricsDirName = "lyrics"
+	defaultIndexSaveDelay  = 800 * time.Millisecond
 )
 
-type downloadStatus string
-
-const (
-	downloadQueued   downloadStatus = "queued"
-	downloadRunning  downloadStatus = "running"
-	downloadTagging  downloadStatus = "tagging"
-	downloadDone     downloadStatus = "done"
-	downloadFailed   downloadStatus = "failed"
-	downloadCanceled downloadStatus = "canceled"
-)
-
-type downloadItem struct {
-	ID          string         `json:"id"`
-	Track       qqmusic.Track  `json:"track"`
-	Quality     string         `json:"quality"`
-	ActualLevel string         `json:"actualLevel,omitempty"`
-	Format      string         `json:"format,omitempty"`
-	FilePath    string         `json:"filePath,omitempty"`
-	FileSize    int64          `json:"fileSize,omitempty"`
-	Received    int64          `json:"-"`
-	Total       int64          `json:"-"`
-	replacePath string
-	Status      downloadStatus `json:"status"`
-	Err         string         `json:"err,omitempty"`
-	AddedAt     time.Time      `json:"addedAt"`
-	FinishedAt  time.Time      `json:"finishedAt,omitempty"`
+type savedLyrics struct {
+	LRC         string `json:"lrc,omitempty"`
+	Translation string `json:"translation,omitempty"`
+	Timed       string `json:"timed,omitempty"`
 }
 
-func (it *downloadItem) isActive() bool {
-	return it.Status == downloadQueued || it.Status == downloadRunning || it.Status == downloadTagging
+func (s savedLyrics) empty() bool {
+	return s.LRC == "" && s.Translation == "" && s.Timed == ""
 }
 
-func (it *downloadItem) isInProgressTab() bool {
-	return it.Status != downloadDone
+func writeSavedLyrics(path string, lyrics savedLyrics) error {
+	return writeJSONAtomic(path, lyrics)
 }
 
-func (it *downloadItem) progress() float64 {
-	if it.Status == downloadDone || it.Status == downloadTagging {
-		return 1
+func readSavedLyrics(path string) (savedLyrics, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return savedLyrics{}, err
 	}
-	if it.Total <= 0 || it.Received <= 0 {
-		return 0
+	var lyrics savedLyrics
+	if err := json.Unmarshal(b, &lyrics); err != nil {
+		return savedLyrics{}, err
 	}
-	p := float64(it.Received) / float64(it.Total)
-	if p > 1 {
-		return 1
-	}
-	return p
+	return lyrics, nil
 }
 
-// Test hooks for download operations.
-var (
-	downloadSongURL    = qqmusic.SongURLContext
-	downloadFetchCover = qqmusic.Fetch
-	downloadHTTPClient = func() *http.Client {
-		tr := network.DefaultTransport().Clone()
-		tr.ResponseHeaderTimeout = 20 * time.Second
-		return &http.Client{Transport: tr}
-	}()
-	openDownloadPath   = mygo.Shell.OpenPath
-	revealDownloadFile = mygo.Shell.ShowItemInFolder
-)
+type downloadedTrack struct {
+	Track        qqmusic.Track `json:"track"`
+	Quality      string        `json:"quality"`
+	FilePath     string        `json:"filePath"`
+	Size         int64         `json:"size"`
+	DownloadedAt time.Time     `json:"downloadedAt"`
+	Format       string        `json:"format"`
+	Ext          string        `json:"ext"`
 
+	CoverPath    string            `json:"coverPath,omitempty"`
+	CoverURL     string            `json:"coverUrl,omitempty"`
+	LyricsPath   string            `json:"lyricsPath,omitempty"`
+	LyricsSaved  bool              `json:"lyricsSaved,omitempty"`
+	Loudness     *qqmusic.Loudness `json:"loudness,omitempty"`
+	legacyLyrics *savedLyrics
+}
+
+type downloadsIndex struct {
+	Version   int               `json:"version"`
+	Downloads []downloadedTrack `json:"downloads"`
+}
+
+type legacyDownloadedTrack struct {
+	downloadedTrack
+	LyricsLRC   string `json:"lyricsLrc,omitempty"`
+	LyricsTrans string `json:"lyricsTrans,omitempty"`
+	LyricsTimed string `json:"lyricsTimed,omitempty"`
+}
+
+type legacyDownloadsIndex struct {
+	Version   int                     `json:"version"`
+	Downloads []legacyDownloadedTrack `json:"downloads"`
+}
+
+// downloadManager owns manually downloaded audio and its index. Its map is
+// shared with the player's offline lookup goroutine.
 type downloadManager struct {
-	items   []*downloadItem
-	cancels map[string]context.CancelFunc
-	running int
-	path    string
-	saveMu  sync.Mutex
-	saving  bool
-	pending []downloadItem
+	mu            sync.RWMutex
+	dir           string
+	audioDir      string
+	indexPath     string
+	entries       []downloadedTrack
+	byID          map[int64]int
+	byCoverURL    map[string]int
+	byCoverKey    map[string]int
+	byCoverURLAll map[string][]int
+	byCoverKeyAll map[string][]int
+	active        map[int64]bool
+
+	saveDelay   time.Duration
+	saveTimer   *time.Timer
+	dirty       bool
+	indexWrites atomic.Int64
 }
 
-func downloadsIndexPath() (string, error) {
-	dir, err := mygo.App.Path(mygo.PathUserData)
+func newDownloadManager(dir string) *downloadManager {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	m := &downloadManager{
+		dir:           dir,
+		indexPath:     filepath.Join(dir, "downloads.json"),
+		byID:          map[int64]int{},
+		byCoverURL:    map[string]int{},
+		byCoverKey:    map[string]int{},
+		byCoverURLAll: map[string][]int{},
+		byCoverKeyAll: map[string][]int{},
+		active:        map[int64]bool{},
+		saveDelay:     defaultIndexSaveDelay,
+	}
+	m.load()
+	return m
+}
+
+func (m *downloadManager) Directory() string { return m.dir }
+
+func (m *downloadManager) AudioDirectory() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.audioDir != "" {
+		return m.audioDir
+	}
+	return m.dir
+}
+
+func (m *downloadManager) SetAudioDir(dir string) {
+	if dir != "" {
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+	}
+	m.mu.Lock()
+	m.audioDir = dir
+	m.mu.Unlock()
+}
+
+func (m *downloadManager) load() {
+	b, err := os.ReadFile(m.indexPath)
 	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "downloads.json"), nil
-}
-
-func defaultDownloadDir() string {
-	if dir, err := mygo.App.Path(mygo.PathMusic); err == nil && dir != "" {
-		return filepath.Join(dir, "Lilt")
-	}
-	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && dir != "" {
-		return filepath.Join(dir, "Downloads")
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, "Music", "Lilt")
-	}
-	return ""
-}
-
-func (a *app) downloadDir() string {
-	if a.settings.DownloadDir != "" {
-		return a.settings.DownloadDir
-	}
-	return defaultDownloadDir()
-}
-
-func (a *app) ensureDownloads() *downloadManager {
-	if a.downloads == nil {
-		a.downloads = &downloadManager{
-			cancels: map[string]context.CancelFunc{},
-		}
-	}
-	return a.downloads
-}
-
-func (a *app) loadDownloads() {
-	dm := a.ensureDownloads()
-	if dm.path == "" {
-		if path, err := downloadsIndexPath(); err == nil {
-			dm.path = path
-		}
-	}
-	if dm.path == "" {
 		return
 	}
-	data, err := os.ReadFile(dm.path)
-	if err != nil {
+	var index legacyDownloadsIndex
+	if json.Unmarshal(b, &index) != nil {
 		return
 	}
-	var loaded []*downloadItem
-	if json.Unmarshal(data, &loaded) != nil {
+	if index.Version < 0 || index.Version > downloadsVersion {
 		return
 	}
-	changed := false
-	for _, it := range loaded {
-		if it == nil || it.ID == "" {
-			continue
+	entries := make([]downloadedTrack, len(index.Downloads))
+	pending := make(map[int64]savedLyrics)
+	for i, legacy := range index.Downloads {
+		entries[i] = legacy.downloadedTrack
+		lyrics := savedLyrics{LRC: legacy.LyricsLRC, Translation: legacy.LyricsTrans, Timed: legacy.LyricsTimed}
+		if !lyrics.empty() {
+			entries[i].legacyLyrics = &lyrics
+			if _, exists := pending[entries[i].Track.ID]; !exists {
+				pending[entries[i].Track.ID] = lyrics
+			}
 		}
-		if it.isActive() {
-			// Incomplete downloads from a previous session become retryable.
-			it.Status = downloadFailed
-			it.Err = "下载已中断，可点击重试"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.entries = entries
+	changed := m.reconcileLocked()
+	migrationFailed := false
+	if index.Version < downloadsVersion {
+		for i := range m.entries {
+			entry := &m.entries[i]
+			lyrics, ok := pending[entry.Track.ID]
+			if !ok {
+				if entry.LyricsSaved {
+					entry.LyricsSaved = false
+					changed = true
+				}
+				entry.LyricsPath = ""
+				continue
+			}
+			path := downloadLyricsPath(m.dir, entry.Track.ID)
+			if err := writeSavedLyrics(path, lyrics); err != nil {
+				migrationFailed = true
+				continue
+			}
+			entry.LyricsPath = path
+			entry.LyricsSaved = true
 			changed = true
 		}
-		dm.items = append(dm.items, it)
+		m.rebuildIndexLocked()
+	}
+	if index.Version < downloadsVersion && migrationFailed {
+		for i := range m.entries {
+			entry := &m.entries[i]
+			if entry.legacyLyrics == nil {
+				continue
+			}
+			m.removeLyricsLocked(entry.LyricsPath)
+			entry.LyricsPath = ""
+			entry.LyricsSaved = false
+		}
+		m.rebuildIndexLocked()
+		return
+	}
+	for i := range m.entries {
+		m.entries[i].legacyLyrics = nil
+	}
+	if index.Version != downloadsVersion || changed {
+		_ = m.saveLocked()
+	}
+}
+
+func (m *downloadManager) inside(path string) (string, bool) {
+	if path == "" {
+		return "", false
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(m.dir, path)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(m.dir, abs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
+		realDir, dirErr := filepath.EvalSymlinks(m.dir)
+		if dirErr == nil && !pathWithinDirectory(realDir, realPath) {
+			return "", false
+		}
+	}
+	return abs, true
+}
+
+func pathWithinDirectory(dir, path string) bool {
+	if runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+		path = strings.ToLower(path)
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
+}
+
+func downloadLyricsPath(dir string, id int64) string {
+	return filepath.Join(dir, downloadsLyricsDirName, strconv.FormatInt(id, 10)+".json")
+}
+
+func (m *downloadManager) insideLyricsDir(path string) (string, bool) {
+	abs, ok := m.inside(path)
+	if !ok {
+		return "", false
+	}
+	lyricsDir := filepath.Join(m.dir, downloadsLyricsDirName)
+	rel, err := filepath.Rel(lyricsDir, abs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
+		realDir, dirErr := filepath.EvalSymlinks(lyricsDir)
+		if dirErr == nil && !pathWithinDirectory(realDir, realPath) {
+			return "", false
+		}
+	}
+	return abs, true
+}
+
+func regularNonEmptyFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+func (m *downloadManager) insideAudio(path string) (string, bool) {
+	if abs, ok := m.inside(path); ok {
+		return abs, true
+	}
+	if path == "" || !filepath.IsAbs(path) {
+		return "", false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	if m.audioDir != "" && pathWithinDirectory(m.audioDir, abs) {
+		if realPath, err := filepath.EvalSymlinks(abs); err == nil {
+			if realDir, dirErr := filepath.EvalSymlinks(m.audioDir); dirErr == nil && !pathWithinDirectory(realDir, realPath) {
+				return "", false
+			}
+		}
+		return abs, true
+	}
+	return "", false
+}
+
+func (m *downloadManager) cleanLocked(e downloadedTrack) (downloadedTrack, bool) {
+	if e.Track.ID <= 0 {
+		return downloadedTrack{}, false
+	}
+	path, ok := m.insideAudio(e.FilePath)
+	if !ok {
+		path, ok = m.inside(filepath.Base(e.FilePath))
+	}
+	if !ok {
+		return downloadedTrack{}, false
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	format := strings.TrimPrefix(ext, ".")
+	if format != "mp3" && format != "flac" {
+		return downloadedTrack{}, false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		return downloadedTrack{}, false
+	}
+	e.FilePath = path
+	e.Size = info.Size()
+	e.Format = format
+	e.Ext = ext
+	if e.CoverPath != "" {
+		coverPath, ok := m.inside(e.CoverPath)
+		if !ok {
+			e.CoverPath = ""
+		} else if cover, err := os.Stat(coverPath); err != nil || !cover.Mode().IsRegular() || cover.Size() <= 0 {
+			e.CoverPath = ""
+		} else {
+			e.CoverPath = coverPath
+		}
+	}
+	return e, true
+}
+
+func (m *downloadManager) cleanLyricsLocked(e *downloadedTrack) bool {
+	changed := false
+	if e.LyricsPath == "" {
+		if e.LyricsSaved {
+			e.LyricsSaved = false
+			changed = true
+		}
+		return changed
+	}
+	path, ok := m.insideLyricsDir(e.LyricsPath)
+	if !ok || !regularNonEmptyFile(path) {
+		e.LyricsPath = ""
+		e.LyricsSaved = false
+		return true
+	}
+	if path != e.LyricsPath {
+		e.LyricsPath = path
+		changed = true
+	}
+	if !e.LyricsSaved {
+		e.LyricsSaved = true
+		changed = true
+	}
+	return changed
+}
+
+func sameDownloadedTrack(a, b downloadedTrack) bool {
+	return a.Track.ID == b.Track.ID &&
+		a.Quality == b.Quality &&
+		a.FilePath == b.FilePath &&
+		a.Size == b.Size &&
+		a.DownloadedAt.Equal(b.DownloadedAt) &&
+		a.Format == b.Format &&
+		a.Ext == b.Ext &&
+		a.CoverPath == b.CoverPath &&
+		a.CoverURL == b.CoverURL &&
+		a.LyricsPath == b.LyricsPath &&
+		a.LyricsSaved == b.LyricsSaved &&
+		sameLoudness(a.Loudness, b.Loudness)
+}
+
+func sameLoudness(a, b *qqmusic.Loudness) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func (m *downloadManager) reconcileLocked() bool {
+	if len(m.entries) == 0 {
+		m.rebuildIndexLocked()
+		return false
+	}
+	out := make([]downloadedTrack, 0, len(m.entries))
+	seen := make(map[int64]bool, len(m.entries))
+	changed := false
+	for _, entry := range m.entries {
+		clean, ok := m.cleanLocked(entry)
+		if !ok || seen[clean.Track.ID] {
+			changed = true
+			continue
+		}
+		seen[clean.Track.ID] = true
+		if m.cleanLyricsLocked(&clean) {
+			changed = true
+		}
+		if !sameDownloadedTrack(clean, entry) {
+			changed = true
+		}
+		out = append(out, clean)
 	}
 	if changed {
-		a.saveDownloads()
+		m.entries = out
 	}
+	m.rebuildIndexLocked()
+	return changed
 }
 
-func (a *app) saveDownloads() {
-	dm := a.downloads
-	if dm == nil || dm.path == "" {
-		return
-	}
-	snapshot := make([]downloadItem, 0, len(dm.items))
-	for _, it := range dm.items {
-		snapshot = append(snapshot, *it)
-	}
-	path := dm.path
-	dm.saveMu.Lock()
-	dm.pending = snapshot
-	if dm.saving {
-		dm.saveMu.Unlock()
-		return
-	}
-	dm.saving = true
-	dm.saveMu.Unlock()
-
-	go func() {
-		for {
-			dm.saveMu.Lock()
-			items := dm.pending
-			dm.pending = nil
-			if items == nil {
-				dm.saving = false
-				dm.saveMu.Unlock()
-				return
+func (m *downloadManager) rebuildIndexLocked() {
+	m.byID = make(map[int64]int, len(m.entries))
+	m.byCoverURL = make(map[string]int)
+	m.byCoverKey = make(map[string]int)
+	m.byCoverURLAll = make(map[string][]int)
+	m.byCoverKeyAll = make(map[string][]int)
+	for i, entry := range m.entries {
+		m.byID[entry.Track.ID] = i
+		if entry.CoverPath == "" {
+			continue
+		}
+		coverURL := entry.CoverURL
+		if coverURL == "" {
+			coverURL = entry.Track.Album.PicURL
+		}
+		if coverURL == "" {
+			continue
+		}
+		if _, exists := m.byCoverURL[coverURL]; !exists {
+			m.byCoverURL[coverURL] = i
+		}
+		m.byCoverURLAll[coverURL] = append(m.byCoverURLAll[coverURL], i)
+		if key := coverURLKey(coverURL); key != "" {
+			if _, exists := m.byCoverKey[key]; !exists {
+				m.byCoverKey[key] = i
 			}
-			dm.saveMu.Unlock()
-			_ = saveJSONFile(path, items)
+			m.byCoverKeyAll[key] = append(m.byCoverKeyAll[key], i)
 		}
-	}()
+	}
 }
 
-func (a *app) saveDownloadsSync() {
-	dm := a.downloads
-	if dm == nil || dm.path == "" {
+func (m *downloadManager) persistLocked() error {
+	entries := m.entries
+	if entries == nil {
+		entries = []downloadedTrack{}
+	}
+	var value any = downloadsIndex{Version: downloadsVersion, Downloads: entries}
+	for _, entry := range entries {
+		if entry.legacyLyrics == nil {
+			continue
+		}
+		legacy := make([]legacyDownloadedTrack, len(entries))
+		for i, current := range entries {
+			legacy[i].downloadedTrack = current
+			if current.legacyLyrics != nil {
+				legacy[i].LyricsLRC = current.legacyLyrics.LRC
+				legacy[i].LyricsTrans = current.legacyLyrics.Translation
+				legacy[i].LyricsTimed = current.legacyLyrics.Timed
+			}
+			legacy[i].LyricsPath = ""
+			legacy[i].LyricsSaved = false
+		}
+		value = legacyDownloadsIndex{Version: 1, Downloads: legacy}
+		break
+	}
+	err := writeJSONAtomic(m.indexPath, value)
+	if err == nil {
+		m.indexWrites.Add(1)
+	}
+	return err
+}
+
+func (m *downloadManager) stopSaveTimerLocked() {
+	if m.saveTimer != nil {
+		m.saveTimer.Stop()
+		m.saveTimer = nil
+	}
+}
+
+func (m *downloadManager) saveLocked() error {
+	m.stopSaveTimerLocked()
+	err := m.persistLocked()
+	if err == nil {
+		m.dirty = false
+	} else {
+		m.dirty = true
+	}
+	return err
+}
+
+func (m *downloadManager) armSaveTimerLocked() {
+	if m.saveTimer != nil {
 		return
 	}
-	snapshot := make([]downloadItem, 0, len(dm.items))
-	for _, it := range dm.items {
-		snapshot = append(snapshot, *it)
+	delay := m.saveDelay
+	if delay <= 0 {
+		delay = defaultIndexSaveDelay
 	}
-	_ = saveJSONFile(dm.path, snapshot)
+	m.saveTimer = time.AfterFunc(delay, func() {
+		_ = m.Flush()
+	})
 }
 
-func (a *app) shutdownDownloads() {
-	dm := a.downloads
-	if dm == nil {
+func (m *downloadManager) ScheduleSave() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dirty = true
+	m.armSaveTimerLocked()
+}
+
+func (m *downloadManager) Flush() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopSaveTimerLocked()
+	if !m.dirty {
+		return nil
+	}
+	err := m.persistLocked()
+	if err == nil {
+		m.dirty = false
+	}
+	return err
+}
+
+func (m *downloadManager) List() []downloadedTrack {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.reconcileLocked() {
+		_ = m.saveLocked()
+	}
+	return append([]downloadedTrack(nil), m.entries...)
+}
+
+func (m *downloadManager) Get(id int64) (downloadedTrack, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	i, ok := m.byID[id]
+	if !ok {
+		return downloadedTrack{}, false
+	}
+	clean, ok := m.cleanLocked(m.entries[i])
+	return clean, ok
+}
+
+func (m *downloadManager) Lookup(id int64) (string, bool) {
+	entry, ok := m.Get(id)
+	if !ok {
+		return "", false
+	}
+	return entry.FilePath, true
+}
+
+func (m *downloadManager) LookupCoverByID(id int64) ([]byte, bool) {
+	m.mu.RLock()
+	i, ok := m.byID[id]
+	if !ok {
+		m.mu.RUnlock()
+		return nil, false
+	}
+	entry := m.entries[i]
+	m.mu.RUnlock()
+	clean, ok := m.cleanLocked(entry)
+	if !ok || clean.CoverPath == "" {
+		return nil, false
+	}
+	path, ok := m.inside(clean.CoverPath)
+	if !ok {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return nil, false
+	}
+	return data, true
+}
+
+func (m *downloadManager) LookupCoverByURL(url string) ([]byte, bool) {
+	if m == nil || url == "" {
+		return nil, false
+	}
+	key := coverURLKey(url)
+	m.mu.RLock()
+	indices := append([]int(nil), m.byCoverURLAll[url]...)
+	if key != "" {
+		indices = append(indices, m.byCoverKeyAll[key]...)
+	}
+	paths := make([]string, 0, len(indices))
+	seen := make(map[string]bool, len(indices))
+	for _, i := range indices {
+		if i < 0 || i >= len(m.entries) {
+			continue
+		}
+		candidate := m.entries[i].CoverPath
+		if candidate != "" && !seen[candidate] {
+			seen[candidate] = true
+			paths = append(paths, candidate)
+		}
+	}
+	m.mu.RUnlock()
+	for _, candidate := range paths {
+		path, ok := m.inside(candidate)
+		if !ok {
+			continue
+		}
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			return data, true
+		}
+	}
+	return nil, false
+}
+
+func (m *downloadManager) LookupLyrics(id int64) (lrc, trans, timed string, ok bool) {
+	m.mu.RLock()
+	i, ok := m.byID[id]
+	if !ok {
+		m.mu.RUnlock()
+		return "", "", "", false
+	}
+	entry := m.entries[i]
+	m.mu.RUnlock()
+	if entry.legacyLyrics != nil {
+		lyrics := *entry.legacyLyrics
+		return lyrics.LRC, lyrics.Translation, lyrics.Timed, true
+	}
+	if !entry.LyricsSaved || entry.LyricsPath == "" {
+		m.clearLyricsMetadata(id, entry.LyricsPath)
+		return "", "", "", false
+	}
+	path, ok := m.insideLyricsDir(entry.LyricsPath)
+	if !ok {
+		m.clearLyricsMetadata(id, entry.LyricsPath)
+		return "", "", "", false
+	}
+	lyrics, err := readSavedLyrics(path)
+	if err != nil {
+		m.clearLyricsMetadata(id, entry.LyricsPath)
+		return "", "", "", false
+	}
+	return lyrics.LRC, lyrics.Translation, lyrics.Timed, true
+}
+
+func (m *downloadManager) LookupLoudness(id int64) (qqmusic.Loudness, bool) {
+	m.mu.RLock()
+	i, ok := m.byID[id]
+	if !ok {
+		m.mu.RUnlock()
+		return qqmusic.Loudness{}, false
+	}
+	loudness := m.entries[i].Loudness
+	m.mu.RUnlock()
+	if loudness == nil {
+		return qqmusic.Loudness{}, false
+	}
+	return *loudness, true
+}
+
+func (m *downloadManager) removeCoverLocked(coverPath string) {
+	if coverPath == "" {
 		return
 	}
-	for id, cancel := range dm.cancels {
-		cancel()
-		delete(dm.cancels, id)
+	if path, ok := m.inside(coverPath); ok {
+		_ = os.Remove(path)
 	}
-	for _, it := range dm.items {
-		if it.isActive() {
-			it.Status = downloadFailed
-			it.Err = "下载已中断，可点击重试"
+}
+
+func (m *downloadManager) removeLyricsLocked(lyricsPath string) {
+	if lyricsPath == "" {
+		return
+	}
+	if path, ok := m.insideLyricsDir(lyricsPath); ok {
+		_ = os.Remove(path)
+	}
+}
+
+func (m *downloadManager) clearLyricsMetadata(id int64, path string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i, ok := m.byID[id]
+	if !ok {
+		return
+	}
+	entry := &m.entries[i]
+	if path != "" && entry.LyricsPath != path {
+		return
+	}
+	if entry.LyricsPath == "" && !entry.LyricsSaved {
+		return
+	}
+	entry.LyricsPath = ""
+	entry.LyricsSaved = false
+	_ = m.saveLocked()
+}
+
+func (m *downloadManager) Put(entry downloadedTrack) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clean, ok := m.cleanLocked(entry)
+	if !ok {
+		return errors.New("app: downloaded audio is missing or invalid")
+	}
+	m.cleanLyricsLocked(&clean)
+	var oldPath, oldCoverPath, oldLyricsPath string
+	oldIndex := -1
+	out := make([]downloadedTrack, 0, len(m.entries)+1)
+	out = append(out, clean)
+	if i, exists := m.byID[clean.Track.ID]; exists {
+		oldIndex = i
+		existing := m.entries[i]
+		if clean.legacyLyrics == nil && existing.legacyLyrics != nil && existing.FilePath == clean.FilePath {
+			clean.legacyLyrics = existing.legacyLyrics
+			out[0] = clean
+		}
+		if existing.FilePath != clean.FilePath {
+			oldPath = existing.FilePath
+		}
+		if existing.CoverPath != clean.CoverPath {
+			oldCoverPath = existing.CoverPath
+		}
+		if existing.LyricsPath != clean.LyricsPath {
+			oldLyricsPath = existing.LyricsPath
 		}
 	}
-	a.saveDownloadsSync()
-}
-
-func downloadItemKey(tr qqmusic.Track) string {
-	if tr.ID > 0 {
-		return fmt.Sprintf("track-%d", tr.ID)
-	}
-	if tr.MID != "" {
-		return "mid-" + tr.MID
-	}
-	return fmt.Sprintf("name-%s-%s", tr.Name, tr.ArtistNames())
-}
-
-func (dm *downloadManager) find(id string) *downloadItem {
-	for _, it := range dm.items {
-		if it.ID == id {
-			return it
+	for i, existing := range m.entries {
+		if i == oldIndex {
+			continue
 		}
+		out = append(out, existing)
 	}
-	return nil
-}
-
-func (a *app) downloadCounts() (done, active, failed int) {
-	dm := a.downloads
-	if dm == nil {
-		return 0, 0, 0
-	}
-	for _, it := range dm.items {
-		switch it.Status {
-		case downloadDone:
-			done++
-		case downloadQueued, downloadRunning, downloadTagging:
-			active++
-		case downloadFailed, downloadCanceled:
-			failed++
+	m.entries = out
+	m.rebuildIndexLocked()
+	err := m.saveLocked()
+	if err == nil {
+		if oldPath != "" {
+			_ = os.Remove(oldPath)
 		}
+		m.removeCoverLocked(oldCoverPath)
+		m.removeLyricsLocked(oldLyricsPath)
 	}
-	return done, active, failed
+	return err
 }
 
-func (a *app) isTrackDownloaded(trackID int64) bool {
-	if trackID <= 0 || a.downloads == nil {
+func (m *downloadManager) Remove(id int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i, ok := m.byID[id]
+	if !ok {
+		return false, nil
+	}
+	entry := m.entries[i]
+	m.entries = slices.Delete(m.entries, i, i+1)
+	m.rebuildIndexLocked()
+	if err := m.saveLocked(); err != nil {
+		restored := make([]downloadedTrack, 0, len(m.entries)+1)
+		restored = append(restored, m.entries[:i]...)
+		restored = append(restored, entry)
+		restored = append(restored, m.entries[i:]...)
+		m.entries = restored
+		m.rebuildIndexLocked()
+		return true, err
+	}
+	if err := os.Remove(entry.FilePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, err
+	}
+	m.removeCoverLocked(entry.CoverPath)
+	m.removeLyricsLocked(entry.LyricsPath)
+	return true, nil
+}
+
+func (m *downloadManager) Clear() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entries := m.entries
+	m.entries = nil
+	m.rebuildIndexLocked()
+	if err := m.saveLocked(); err != nil {
+		m.entries = entries
+		m.rebuildIndexLocked()
+		return err
+	}
+	var firstErr error
+	for _, entry := range entries {
+		if err := os.Remove(entry.FilePath); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+		m.removeCoverLocked(entry.CoverPath)
+		m.removeLyricsLocked(entry.LyricsPath)
+	}
+	return firstErr
+}
+
+func (m *downloadManager) start(id int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active[id] {
 		return false
 	}
-	key := fmt.Sprintf("track-%d", trackID)
-	it := a.downloads.find(key)
-	if it == nil || it.Status != downloadDone || it.FilePath == "" {
-		return false
-	}
+	m.active[id] = true
 	return true
 }
 
-func (a *app) isTrackDownloading(trackID int64) bool {
-	if trackID <= 0 || a.downloads == nil {
-		return false
-	}
-	key := fmt.Sprintf("track-%d", trackID)
-	it := a.downloads.find(key)
-	return it != nil && it.isActive()
+func (m *downloadManager) finish(id int64) {
+	m.mu.Lock()
+	delete(m.active, id)
+	m.mu.Unlock()
 }
 
-func (a *app) downloadedTrackLevel(trackID int64) string {
-	if trackID <= 0 || a.downloads == nil {
-		return ""
-	}
-	key := fmt.Sprintf("track-%d", trackID)
-	it := a.downloads.find(key)
-	if it == nil || it.Status != downloadDone || it.FilePath == "" {
-		return ""
-	}
-	if it.ActualLevel != "" {
-		return it.ActualLevel
-	}
-	return it.Quality
+func (m *downloadManager) Downloading(id int64) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.active[id]
 }
 
-type downloadQualityOption struct {
-	level string
-	label string
-	ext   string
-	size  int64
-}
-
-func (o downloadQualityOption) menuLabel(current bool) string {
-	text := fmt.Sprintf("%s (.%s)", o.label, o.ext)
-	if o.size > 0 {
-		text += " · " + formatBytes(o.size)
-	}
-	if current {
-		text += "（当前）"
-	}
-	return text
-}
-
-func trackQualityOptions(tr qqmusic.Track) []downloadQualityOption {
-	hasSizes := tr.Size128 > 0 || tr.Size320 > 0 || tr.SizeFLAC > 0 || tr.SizeHiRes > 0
-	if !hasSizes {
-		return []downloadQualityOption{
-			{level: "standard", label: "标准 128k", ext: "mp3"},
-			{level: "exhigh", label: "极高 320k", ext: "mp3"},
-			{level: "lossless", label: "无损", ext: "flac"},
-		}
-	}
-	var opts []downloadQualityOption
-	if tr.Size128 > 0 {
-		opts = append(opts, downloadQualityOption{level: "standard", label: "标准 128k", ext: "mp3", size: tr.Size128})
-	}
-	if tr.Size320 > 0 {
-		opts = append(opts, downloadQualityOption{level: "exhigh", label: "极高 320k", ext: "mp3", size: tr.Size320})
-	}
-	if tr.SizeFLAC > 0 {
-		opts = append(opts, downloadQualityOption{level: "lossless", label: "无损", ext: "flac", size: tr.SizeFLAC})
-	}
-	if tr.SizeHiRes > 0 {
-		opts = append(opts, downloadQualityOption{level: "hires", label: "Hi-Res", ext: "flac", size: tr.SizeHiRes})
-	}
-	if len(opts) == 0 {
-		opts = append(opts, downloadQualityOption{level: "standard", label: "标准 128k", ext: "mp3"})
-	}
-	return opts
-}
-
-func (a *app) enqueueDownloadWithQuality(tr qqmusic.Track, quality string) {
-	if !tr.Playable() {
-		a.toast = "该歌曲暂不支持下载"
+func (a *app) initLocalLibrary() {
+	base, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
 		return
 	}
-	if quality == "" {
-		quality = a.settings.Quality
-	}
-	if quality == "" {
-		quality = "exhigh"
-	}
-	dm := a.ensureDownloads()
-	key := downloadItemKey(tr)
-	if existing := dm.find(key); existing != nil {
-		if existing.isActive() {
-			a.toast = "该歌曲已在下载队列中"
-			return
+	a.downloads = newDownloadManager(filepath.Join(base, downloadsDirName))
+	if !a.mobile {
+		if a.settings.DownloadDir != "" {
+			a.downloads.SetAudioDir(a.settings.DownloadDir)
+		} else if dir := defaultDownloadDir(); dir != "" {
+			a.downloads.SetAudioDir(dir)
 		}
-		if existing.Status == downloadDone && existing.FilePath != "" {
-			if _, err := os.Stat(existing.FilePath); err == nil {
-				curLevel := existing.ActualLevel
-				if curLevel == "" {
-					curLevel = existing.Quality
-				}
-				if curLevel == quality {
-					a.toast = "该歌曲已是所选音质"
-					return
-				}
-				existing.Track = tr
-				existing.replacePath = existing.FilePath
-				existing.Quality = quality
-				existing.Status = downloadQueued
-				existing.Err = ""
-				existing.Received = 0
-				existing.Total = 0
-				existing.AddedAt = time.Now()
-				a.saveDownloads()
-				a.pumpDownloads()
-				a.toast = "已加入队列，下载完成后将替换原文件"
-				return
-			}
+	}
+	a.localMusic = newLocalMusicLibrary(filepath.Join(base, localMusicIndexName))
+	a.cachedTracks = newCachedTrackStore(filepath.Join(base, "cached-tracks.json"))
+	if a.downloads != nil {
+		entries := a.downloads.List()
+		tracks := make([]qqmusic.Track, len(entries))
+		for i := range entries {
+			tracks[i] = entries[i].Track
 		}
-		existing.Track = tr
-		existing.Quality = quality
-		existing.Status = downloadQueued
-		existing.Err = ""
-		existing.Received = 0
-		existing.Total = 0
-		existing.AddedAt = time.Now()
-		a.saveDownloads()
-		a.pumpDownloads()
-		a.toast = "已添加到下载队列"
+		qqmusic.RememberTracks(tracks)
+	}
+	if a.pl != nil {
+		if a.pl.Cache != nil {
+			a.pl.Cache.OnKeep = a.cachedSongKept
+		}
+		a.pl.Offline = a.offlinePath
+		a.pl.OfflineCover = a.offlineTrackCover
+		a.pl.OfflineLyrics = a.offlineTrackLyrics
+		a.pl.OfflineLoudness = a.offlineTrackLoudness
+		a.pl.LocalLyrics = a.localTrackLyrics
+	}
+	if a.art != nil {
+		a.art.offlineCover = a.offlineCoverURL
+	}
+}
+
+func (a *app) flushLocalStores() {
+	if a.localMusic != nil {
+		_ = a.localMusic.Flush()
+	}
+	if a.downloads != nil {
+		_ = a.downloads.Flush()
+	}
+}
+
+func (a *app) downloadedPath(id int64) (string, bool) {
+	if a.downloads == nil {
+		return "", false
+	}
+	return a.downloads.Lookup(id)
+}
+
+func (a *app) offlineTrackCover(t qqmusic.Track) ([]byte, bool) {
+	if a.downloads == nil || t.ID <= 0 {
+		return nil, false
+	}
+	return a.downloads.LookupCoverByID(t.ID)
+}
+
+func (a *app) offlineTrackLyrics(id int64) (lrc, trans, timed string, ok bool) {
+	if a.downloads == nil || id <= 0 {
+		return "", "", "", false
+	}
+	return a.downloads.LookupLyrics(id)
+}
+
+func (a *app) offlineTrackLoudness(id int64) (qqmusic.Loudness, bool) {
+	if a.downloads == nil || id <= 0 {
+		return qqmusic.Loudness{}, false
+	}
+	return a.downloads.LookupLoudness(id)
+}
+
+func (a *app) offlineCoverURL(url string) ([]byte, bool) {
+	if a.downloads == nil || url == "" {
+		return nil, false
+	}
+	return a.downloads.LookupCoverByURL(url)
+}
+
+func (a *app) downloadedTrack(id int64) (downloadedTrack, bool) {
+	if a.downloads == nil {
+		return downloadedTrack{}, false
+	}
+	return a.downloads.Get(id)
+}
+
+func (a *app) isDownloading(id int64) bool {
+	return a.downloads != nil && a.downloads.Downloading(id)
+}
+
+var (
+	resolveDownloadURL    = qqmusic.SongURLContext
+	downloadAudio         = player.DownloadFile
+	fetchDownloadCover    = qqmusic.FetchContext
+	fetchDownloadLyrics   = qqmusic.LyricsContext
+	fetchDownloadLoudness = qqmusic.SongLoudnessContext
+)
+
+func downloadQuality(level string) string {
+	if slices.Contains(qqmusic.Levels, level) {
+		return level
+	}
+	return "exhigh"
+}
+
+// downloadTrack saves tr into the persistent downloads directory, preferring
+// a complete file already held by the playback cache.
+func (a *app) downloadTrack(tr qqmusic.Track) {
+	if a.downloads == nil || tr.ID <= 0 {
 		return
 	}
-	dm.items = append([]*downloadItem{{
-		ID:      key,
-		Track:   tr,
-		Quality: quality,
-		Status:  downloadQueued,
-		AddedAt: time.Now(),
-	}}, dm.items...)
-	a.saveDownloads()
-	a.pumpDownloads()
-	a.toast = "已添加到下载队列"
-}
-
-func (a *app) enqueueDownload(tr qqmusic.Track) {
-	if !tr.Playable() {
-		a.toast = "该歌曲暂不支持下载"
+	if _, ok := a.downloadedTrack(tr.ID); ok {
 		return
 	}
-	added, alreadyDone, alreadyQueued := a.addDownloadTracks([]qqmusic.Track{tr})
-	switch {
-	case added > 0:
-		a.toast = "已添加到下载队列"
-	case alreadyQueued > 0:
-		a.toast = "该歌曲已在下载队列中"
-	case alreadyDone > 0:
-		a.toast = "该歌曲已下载"
-	default:
-		a.toast = "该歌曲暂不支持下载"
-	}
-}
-
-func (a *app) enqueueDownloads(tracks []qqmusic.Track) {
-	if len(tracks) == 0 {
-		a.toast = "没有可下载的歌曲"
+	if !a.downloads.start(tr.ID) {
 		return
 	}
-	added, alreadyDone, alreadyQueued := a.addDownloadTracks(tracks)
-	switch {
-	case added > 0:
-		a.toast = fmt.Sprintf("已添加 %d 首歌曲到下载队列", added)
-	case alreadyQueued > 0:
-		a.toast = "所选歌曲均已在下载队列中"
-	case alreadyDone > 0:
-		a.toast = "所选歌曲均已下载"
-	default:
-		a.toast = "没有可下载的歌曲"
-	}
-}
+	a.toast = "开始下载"
+	a.refreshView()
 
-func (a *app) addDownloadTracks(tracks []qqmusic.Track) (added, alreadyDone, alreadyQueued int) {
-	dm := a.ensureDownloads()
-	quality := a.settings.Quality
-	if quality == "" {
-		quality = "exhigh"
+	quality := a.settings.downloadQuality()
+	dir := a.downloads.Directory()
+	audioDir := a.downloads.AudioDirectory()
+	var cache *player.Cache
+	if a.pl != nil {
+		cache = a.pl.Cache
 	}
-	seen := make(map[string]struct{}, len(tracks))
-	now := time.Now()
-	for _, tr := range tracks {
-		if !tr.Playable() {
-			continue
-		}
-		key := downloadItemKey(tr)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-
-		if existing := dm.find(key); existing != nil {
-			if existing.isActive() {
-				alreadyQueued++
-				continue
-			}
-			if existing.Status == downloadDone {
-				if existing.FilePath != "" {
-					if _, err := os.Stat(existing.FilePath); err == nil {
-						alreadyDone++
-						continue
-					}
-				}
-			}
-			// Re-queue failed, canceled, or missing-file items.
-			existing.Track = tr
-			existing.Quality = quality
-			existing.Status = downloadQueued
-			existing.Err = ""
-			existing.Received = 0
-			existing.Total = 0
-			existing.AddedAt = now
-			added++
-			continue
-		}
-		dm.items = append([]*downloadItem{{
-			ID:      key,
-			Track:   tr,
-			Quality: quality,
-			Status:  downloadQueued,
-			AddedAt: now,
-		}}, dm.items...)
-		added++
-	}
-	if added > 0 {
-		a.saveDownloads()
-		a.pumpDownloads()
-	}
-	return added, alreadyDone, alreadyQueued
-}
-
-func (a *app) pumpDownloads() {
-	dm := a.downloads
-	if dm == nil {
-		return
-	}
-	// Start oldest queued tasks first so playlists download in track order.
-	for dm.running < maxConcurrentDownloads {
-		var next *downloadItem
-		for i := len(dm.items) - 1; i >= 0; i-- {
-			if dm.items[i].Status == downloadQueued {
-				next = dm.items[i]
-				break
-			}
-		}
-		if next == nil {
-			break
-		}
-		a.startDownloadItem(next)
-	}
-}
-
-func (a *app) startDownloadItem(it *downloadItem) {
-	dm := a.ensureDownloads()
-	ctx, cancel := context.WithCancel(context.Background())
-	dm.cancels[it.ID] = cancel
-	dm.running++
-	it.Status = downloadRunning
-	it.Err = ""
-	it.Received = 0
-	it.Total = 0
-
-	dir := a.downloadDir()
-	cache := a.pl.Cache
-	tr := it.Track
-	quality := it.Quality
-	replacePath := it.replacePath
-	id := it.ID
-
+	track := tr
 	go func() {
-		defer cancel()
-		res, err := a.executeDownload(ctx, id, tr, quality, dir, replacePath, cache)
+		entry, err := fetchDownloadTo(context.Background(), dir, audioDir, cache, track, quality)
 		a.post(func() {
-			dm := a.downloads
-			if dm == nil {
-				return
+			a.downloads.finish(tr.ID)
+			if err == nil {
+				err = a.downloads.Put(entry)
 			}
-			delete(dm.cancels, id)
-			if dm.running > 0 {
-				dm.running--
+			if err != nil {
+				a.toast = "下载失败"
+			} else {
+				a.toast = "下载完成"
 			}
-			cur := dm.find(id)
-			if cur != nil && cur.Status != downloadCanceled {
-				if err != nil {
-					if errors.Is(err, context.Canceled) {
-						cur.Status = downloadCanceled
-						cur.Err = "已取消"
-					} else {
-						cur.Status = downloadFailed
-						cur.Err = formatDownloadError(err)
-					}
-				} else {
-					if cur.replacePath != "" && cur.replacePath != res.path {
-						_ = os.Remove(cur.replacePath)
-					}
-					cur.replacePath = ""
-					cur.Status = downloadDone
-					if res.track.ID > 0 {
-						cur.Track = res.track
-					}
-					cur.ActualLevel = res.level
-					cur.Format = res.format
-					cur.FilePath = res.path
-					cur.FileSize = res.size
-					cur.Received = res.size
-					cur.Total = res.size
-					cur.Err = ""
-					cur.FinishedAt = time.Now()
-					// Move newly completed item to the top of the list.
-					if idx := slices.Index(dm.items, cur); idx > 0 {
-						copy(dm.items[1:idx+1], dm.items[:idx])
-						dm.items[0] = cur
-					}
-				}
-			}
-			a.saveDownloads()
-			a.pumpDownloads()
+			a.refreshView()
 		})
 	}()
 }
 
-type downloadResult struct {
-	path   string
-	size   int64
-	level  string
-	format string
-	track  qqmusic.Track
+func fetchDownload(ctx context.Context, dir string, cache *player.Cache, tr qqmusic.Track, quality string) (downloadedTrack, error) {
+	return fetchDownloadTo(ctx, dir, dir, cache, tr, quality)
 }
 
-func (a *app) executeDownload(ctx context.Context, id string, tr qqmusic.Track, quality, dir, replacePath string, cache interface {
-	LookupSongFile(id int64, level string) (string, *qqmusic.Stream, bool)
-	LookupCover(url string) ([]byte, bool)
-}) (downloadResult, error) {
-	if dir == "" {
-		return downloadResult{}, errors.New("未设置有效的下载目录")
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return downloadResult{}, fmt.Errorf("无法创建下载目录：%w", err)
-	}
-
-	var (
-		stream     *qqmusic.Stream
-		cachedPath string
-	)
-	if cache != nil && tr.ID > 0 {
-		if path, st, ok := cache.LookupSongFile(tr.ID, quality); ok {
-			cachedPath = path
-			stream = st
-		}
-	}
-	if stream == nil {
-		st, err := downloadSongURL(ctx, tr.ID, quality)
-		if err != nil {
-			return downloadResult{}, err
-		}
-		stream = st
-	}
-	ext := strings.ToLower(strings.TrimPrefix(stream.Type, "."))
-	if ext == "" {
-		ext = "mp3"
-	}
-
-	partFile, err := os.CreateTemp(dir, ".lilt-dl-*.part")
+func fetchDownloadTo(ctx context.Context, metaDir, audioDir string, cache *player.Cache, tr qqmusic.Track, quality string) (downloadedTrack, error) {
+	entry, err := obtainDownloadAudio(ctx, metaDir, audioDir, cache, tr, quality)
 	if err != nil {
-		return downloadResult{}, fmt.Errorf("无法创建临时文件：%w", err)
+		return downloadedTrack{}, err
 	}
-	partPath := partFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(partPath)
+	saveDownloadCompanions(ctx, metaDir, cache, tr, &entry)
+	embedDownloadTags(tr, &entry)
+	return entry, nil
+}
+
+func obtainDownloadAudio(ctx context.Context, metaDir, audioDir string, cache *player.Cache, tr qqmusic.Track, quality string) (downloadedTrack, error) {
+	if audioDir == "" {
+		audioDir = metaDir
+	}
+	customDir := filepath.Clean(audioDir) != filepath.Clean(metaDir)
+	if cache != nil {
+		if song, f, ok := cache.OpenSong(tr.ID, quality); ok {
+			defer f.Close()
+			return saveCachedDownloadTo(audioDir, customDir, tr, song, f)
 		}
-	}()
-
-	var written int64
-	if cachedPath != "" {
-		written, err = copyWithProgress(ctx, partFile, cachedPath, stream.Size, func(rec, total int64) {
-			a.reportDownloadProgress(id, rec, total)
-		})
-	} else {
-		written, err = fetchStreamToFile(ctx, partFile, stream.URL, stream.Size, func(rec, total int64) {
-			a.reportDownloadProgress(id, rec, total)
-		})
 	}
-	closeErr := partFile.Close()
+	st, err := resolveDownloadURL(ctx, tr.ID, quality)
 	if err != nil {
-		return downloadResult{}, err
+		return downloadedTrack{}, err
 	}
-	if closeErr != nil {
-		return downloadResult{}, closeErr
-	}
-	if written == 0 {
-		return downloadResult{}, errors.New("下载的音频文件为空")
-	}
+	return saveStreamDownloadTo(ctx, audioDir, customDir, tr, quality, st)
+}
 
-	// Embed metadata and album cover before finalizing the filename.
-	a.post(func() {
-		if a.downloads != nil {
-			if cur := a.downloads.find(id); cur != nil && cur.Status == downloadRunning {
-				cur.Status = downloadTagging
+// saveDownloadCompanions keeps the cover, lyrics and loudness beside the
+// audio so a downloaded track plays without the playback cache or network.
+// Each asset is best effort and never fails the audio download.
+func saveDownloadCompanions(ctx context.Context, dir string, cache *player.Cache, tr qqmusic.Track, entry *downloadedTrack) {
+	coverURL := qqmusic.Sized(tr.Album.PicURL, 600)
+	if coverURL != "" {
+		var cover []byte
+		var ok bool
+		if cache != nil {
+			cover, ok = cache.LookupCover(coverURL)
+		}
+		if !ok {
+			cover, _ = fetchDownloadCover(ctx, coverURL)
+		}
+		if len(cover) > 0 {
+			if path, err := saveDownloadCover(dir, tr.ID, cover); err == nil {
+				entry.CoverPath = path
+				entry.CoverURL = coverURL
 			}
 		}
-	})
-
-	coverData := fetchDownloadCover(ctx, tr.Album.PicURL, cache)
-	meta := audiotag.Metadata{
-		Title:  tr.Name,
-		Artist: tr.ArtistNames(),
-		Album:  tr.Album.Name,
-		Cover:  coverData,
 	}
-	// Tagging errors are best-effort so a malformed upstream stream still saves.
-	_ = audiotag.WriteFile(partPath, ext, meta)
 
-	targetName := buildDownloadFilename(tr, ext)
-	finalPath := filepath.Join(dir, targetName)
-	if replacePath != "" && filepath.Clean(replacePath) == filepath.Clean(finalPath) {
-		if err := replaceFile(partPath, finalPath); err != nil {
-			return downloadResult{}, fmt.Errorf("无法保存文件：%w", err)
-		}
-	} else {
-		finalPath = uniqueDownloadPath(dir, targetName)
-		if err := os.Rename(partPath, finalPath); err != nil {
-			return downloadResult{}, fmt.Errorf("无法保存文件：%w", err)
+	var lrc, trans, timed string
+	lyricsSaved := false
+	if cache != nil {
+		if cached, ok := cache.LookupLyrics(tr.ID); ok {
+			lrc, trans, timed = cached.LRC, cached.Translation, cached.Timed
+			lyricsSaved = true
 		}
 	}
-	cleanup = false
-
-	info, err := os.Stat(finalPath)
-	size := written
-	if err == nil {
-		size = info.Size()
-	}
-	var fullTrack qqmusic.Track
-	if tr.ID > 0 && (tr.Size128 == 0 && tr.Size320 == 0 && tr.SizeFLAC == 0 && tr.SizeHiRes == 0 || tr.NeedsDetails) {
-		if tracks, derr := qqmusic.SongDetails([]int64{tr.ID}); derr == nil && len(tracks) > 0 {
-			fullTrack = tracks[0]
+	if !lyricsSaved {
+		if gotLRC, gotTrans, gotTimed, err := fetchDownloadLyrics(ctx, tr.ID); err == nil {
+			lrc, trans, timed = gotLRC, gotTrans, gotTimed
+			lyricsSaved = true
 		}
 	}
-	return downloadResult{
-		path:   finalPath,
-		size:   size,
-		level:  stream.Level,
-		format: ext,
-		track:  fullTrack,
+	if lyricsSaved {
+		path := downloadLyricsPath(dir, tr.ID)
+		if err := writeSavedLyrics(path, savedLyrics{LRC: lrc, Translation: trans, Timed: timed}); err == nil {
+			entry.LyricsPath = path
+			entry.LyricsSaved = true
+		}
+	}
+
+	if tr.Volume != nil {
+		v := *tr.Volume
+		entry.Loudness = &v
+	} else if v, err := fetchDownloadLoudness(ctx, tr); err == nil {
+		entry.Loudness = &v
+	}
+}
+
+func saveDownloadCover(dir string, id int64, data []byte) (string, error) {
+	if len(data) == 0 {
+		return "", errors.New("app: download cover is empty")
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%d-cover.img", id))
+	if err := writeFileAtomic(path, data); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func downloadAudioPath(dir string, customDir bool, tr qqmusic.Track, quality, format string) string {
+	if customDir {
+		return uniqueDownloadPath(dir, buildDownloadFilename(tr, format))
+	}
+	return filepath.Join(dir, fmt.Sprintf("%d-%s.%s", tr.ID, quality, format))
+}
+
+func saveCachedDownload(dir string, tr qqmusic.Track, song player.CachedSong, src *os.File) (downloadedTrack, error) {
+	return saveCachedDownloadTo(dir, false, tr, song, src)
+}
+
+func saveCachedDownloadTo(dir string, customDir bool, tr qqmusic.Track, song player.CachedSong, src *os.File) (downloadedTrack, error) {
+	quality := song.Stream.Level
+	if !slices.Contains(qqmusic.Levels, quality) {
+		quality = "exhigh"
+	}
+	format := strings.ToLower(song.Stream.Type)
+	if format != "mp3" && format != "flac" {
+		format = "mp3"
+	}
+	path := downloadAudioPath(dir, customDir, tr, quality, format)
+	if err := copyFileAtomic(src, path, dir, song.Size); err != nil {
+		return downloadedTrack{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return downloadedTrack{}, err
+	}
+	return downloadedTrack{
+		Track:        tr,
+		Quality:      quality,
+		FilePath:     path,
+		Size:         info.Size(),
+		DownloadedAt: time.Now(),
+		Format:       format,
+		Ext:          "." + format,
 	}, nil
 }
 
-func (a *app) reportDownloadProgress(id string, received, total int64) {
-	a.post(func() {
-		if a.downloads == nil {
-			return
-		}
-		if cur := a.downloads.find(id); cur != nil && cur.Status == downloadRunning {
-			cur.Received = received
-			cur.Total = total
-		}
-	})
+func saveStreamDownload(ctx context.Context, dir string, tr qqmusic.Track, requested string, st *qqmusic.Stream) (downloadedTrack, error) {
+	return saveStreamDownloadTo(ctx, dir, false, tr, requested, st)
 }
 
-func copyWithProgress(ctx context.Context, dst io.Writer, srcPath string, hintSize int64, onProgress func(int64, int64)) (int64, error) {
-	src, err := os.Open(srcPath)
-	if err != nil {
-		return 0, err
+func saveStreamDownloadTo(ctx context.Context, dir string, customDir bool, tr qqmusic.Track, requested string, st *qqmusic.Stream) (downloadedTrack, error) {
+	if st == nil {
+		return downloadedTrack{}, errors.New("app: download has no stream")
 	}
-	defer src.Close()
-	total := hintSize
-	if info, err := src.Stat(); err == nil && info.Size() > 0 {
-		total = info.Size()
+	quality := st.Level
+	if !slices.Contains(qqmusic.Levels, quality) {
+		quality = downloadQuality(requested)
 	}
-	return copyReaderWithProgress(ctx, dst, src, total, onProgress)
+	format := strings.ToLower(st.Type)
+	if format != "mp3" && format != "flac" {
+		format = "mp3"
+	}
+	path := downloadAudioPath(dir, customDir, tr, quality, format)
+	if err := downloadAudio(ctx, st, path); err != nil {
+		return downloadedTrack{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || st.Size > 0 && info.Size() != st.Size {
+		if err == nil {
+			err = errors.New("app: downloaded audio is incomplete")
+		}
+		return downloadedTrack{}, err
+	}
+	return downloadedTrack{
+		Track:        tr,
+		Quality:      quality,
+		FilePath:     path,
+		Size:         info.Size(),
+		DownloadedAt: time.Now(),
+		Format:       format,
+		Ext:          "." + format,
+	}, nil
 }
 
-func fetchStreamToFile(ctx context.Context, dst io.Writer, rawURL string, hintSize int64, onProgress func(int64, int64)) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("User-Agent", qqmusic.UserAgent)
-	resp, err := downloadHTTPClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("服务器返回 HTTP %d", resp.StatusCode)
-	}
-	total := hintSize
-	if resp.ContentLength > 0 {
-		total = resp.ContentLength
-	}
-	return copyReaderWithProgress(ctx, dst, resp.Body, total, onProgress)
-}
-
-func copyReaderWithProgress(ctx context.Context, dst io.Writer, src io.Reader, total int64, onProgress func(int64, int64)) (int64, error) {
-	buf := make([]byte, 32*1024)
-	var written int64
-	lastTick := time.Now()
-	if onProgress != nil {
-		onProgress(0, total)
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return written, err
-		}
-		n, rerr := src.Read(buf)
-		if n > 0 {
-			wn, werr := dst.Write(buf[:n])
-			written += int64(wn)
-			if werr != nil {
-				return written, werr
-			}
-			if onProgress != nil && time.Since(lastTick) >= downloadProgressTick {
-				lastTick = time.Now()
-				onProgress(written, total)
-			}
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				if onProgress != nil {
-					onProgress(written, total)
-				}
-				return written, nil
-			}
-			return written, rerr
-		}
-	}
-}
-
-func fetchDownloadCover(ctx context.Context, picURL string, cache interface {
-	LookupCover(url string) ([]byte, bool)
-}) []byte {
-	if picURL == "" || ctx.Err() != nil {
-		return nil
-	}
-	coverURL := qqmusic.Sized(picURL, 600)
-	if cache != nil {
-		if data, ok := cache.LookupCover(coverURL); ok && len(data) > 0 {
-			return data
-		}
-		if data, ok := cache.LookupCover(picURL); ok && len(data) > 0 {
-			return data
-		}
-	}
-	data, err := downloadFetchCover(coverURL)
-	if err != nil || len(data) == 0 {
-		return nil
-	}
-	return data
-}
-
-func (a *app) cancelDownload(id string) {
-	dm := a.downloads
-	if dm == nil {
-		return
-	}
-	it := dm.find(id)
-	if it == nil || !it.isActive() {
-		return
-	}
-	it.Status = downloadCanceled
-	it.Err = "已取消"
-	if cancel, ok := dm.cancels[id]; ok {
-		cancel()
-	}
-	a.saveDownloads()
-	a.pumpDownloads()
-}
-
-func (a *app) cancelAllDownloads() {
-	dm := a.downloads
-	if dm == nil {
-		return
-	}
-	for _, it := range dm.items {
-		if it.isActive() {
-			it.Status = downloadCanceled
-			it.Err = "已取消"
-			if cancel, ok := dm.cancels[it.ID]; ok {
-				cancel()
-			}
-		}
-	}
-	a.saveDownloads()
-}
-
-func (a *app) retryDownload(id string) {
-	dm := a.downloads
-	if dm == nil {
-		return
-	}
-	it := dm.find(id)
-	if it == nil || it.isActive() || it.Status == downloadDone {
-		return
-	}
-	if it.Quality == "" {
-		it.Quality = a.settings.Quality
-	}
-	if it.Quality == "" {
-		it.Quality = "exhigh"
-	}
-	it.Status = downloadQueued
-	it.Err = ""
-	it.Received = 0
-	it.Total = 0
-	a.saveDownloads()
-	a.pumpDownloads()
-}
-
-func (a *app) retryAllFailedDownloads() {
-	dm := a.downloads
-	if dm == nil {
-		return
-	}
-	quality := a.settings.Quality
-	if quality == "" {
-		quality = "exhigh"
-	}
-	changed := false
-	for _, it := range dm.items {
-		if it.Status == downloadFailed || it.Status == downloadCanceled {
-			if it.Quality == "" {
-				it.Quality = quality
-			}
-			it.Status = downloadQueued
-			it.Err = ""
-			it.Received = 0
-			it.Total = 0
-			changed = true
-		}
-	}
-	if changed {
-		a.saveDownloads()
-		a.pumpDownloads()
-	}
-}
-
-func (a *app) removeDownload(id string, deleteFile bool) {
-	dm := a.downloads
-	if dm == nil {
-		return
-	}
-	idx := -1
-	for i, it := range dm.items {
-		if it.ID == id {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return
-	}
-	it := dm.items[idx]
-	if cancel, ok := dm.cancels[id]; ok {
-		cancel()
-	}
-	if deleteFile && it.FilePath != "" {
-		if err := os.Remove(it.FilePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			a.toast = "无法删除本地文件"
-			return
-		}
-	}
-	dm.items = slices.Delete(dm.items, idx, idx+1)
-	delete(a.downloadSelected, id)
-	a.saveDownloads()
-	a.pumpDownloads()
-}
-
-func (a *app) removeDownloads(ids []string, deleteFiles bool) (removed, failed int) {
-	dm := a.downloads
-	if dm == nil || len(ids) == 0 {
-		return 0, 0
-	}
-	want := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		want[id] = struct{}{}
-	}
-	kept := dm.items[:0]
-	for _, it := range dm.items {
-		if _, ok := want[it.ID]; !ok {
-			kept = append(kept, it)
-			continue
-		}
-		if cancel, ok := dm.cancels[it.ID]; ok {
-			cancel()
-		}
-		if deleteFiles && it.FilePath != "" {
-			if err := os.Remove(it.FilePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				failed++
-				kept = append(kept, it)
-				continue
-			}
-		}
-		delete(a.downloadSelected, it.ID)
-		removed++
-	}
-	dm.items = kept
-	if removed > 0 {
-		a.saveDownloads()
-		a.pumpDownloads()
-	}
-	return removed, failed
-}
-
-func replaceFile(src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
-		return nil
-	}
-	if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+func copyFileAtomic(src io.Reader, path, dir string, want int64) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return os.Rename(src, dst)
+	tmp, err := os.CreateTemp(dir, "*.part")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	n, err := io.Copy(tmp, src)
+	if err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if n <= 0 || want > 0 && n != want {
+		return errors.New("app: copied audio is incomplete")
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
-func (a *app) redownloadItemWithQuality(id, quality string) bool {
-	dm := a.downloads
-	if dm == nil || id == "" {
-		return false
+func writeJSONAtomic(path string, value any) error {
+	b, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
 	}
-	it := dm.find(id)
-	if it == nil || it.isActive() || !it.Track.Playable() {
-		return false
-	}
-	if quality == "" {
-		quality = a.settings.Quality
-	}
-	if quality == "" {
-		quality = "exhigh"
-	}
-	if it.FilePath != "" {
-		it.replacePath = it.FilePath
-	}
-	it.Quality = quality
-	it.Status = downloadQueued
-	it.Err = ""
-	it.Received = 0
-	it.Total = 0
-	it.AddedAt = time.Now()
-	a.saveDownloads()
-	a.pumpDownloads()
-	return true
+	return writeFileAtomic(path, b)
 }
 
-func (a *app) retryDownloads(ids []string) int {
-	dm := a.downloads
-	if dm == nil || len(ids) == 0 {
-		return 0
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	want := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		want[id] = struct{}{}
+	tmp, err := os.CreateTemp(dir, "*.part")
+	if err != nil {
+		return err
 	}
-	quality := a.settings.Quality
-	if quality == "" {
-		quality = "exhigh"
-	}
-	retried := 0
-	for _, it := range dm.items {
-		if _, ok := want[it.ID]; !ok {
-			continue
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			tmp.Close()
+			_ = os.Remove(tmpPath)
 		}
-		if it.Status == downloadFailed || it.Status == downloadCanceled {
-			if it.Quality == "" {
-				it.Quality = quality
-			}
-			it.Status = downloadQueued
-			it.Err = ""
-			it.Received = 0
-			it.Total = 0
-			retried++
-		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
 	}
-	if retried > 0 {
-		a.saveDownloads()
-		a.pumpDownloads()
+	if err := tmp.Close(); err != nil {
+		return err
 	}
-	return retried
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
-func (a *app) cancelOrRemoveDownloads(ids []string) (canceled, removed int) {
-	dm := a.downloads
-	if dm == nil || len(ids) == 0 {
-		return 0, 0
-	}
-	want := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		want[id] = struct{}{}
-	}
-	kept := dm.items[:0]
-	for _, it := range dm.items {
-		if _, ok := want[it.ID]; !ok {
-			kept = append(kept, it)
-			continue
-		}
-		if it.isActive() {
-			it.Status = downloadCanceled
-			it.Err = "已取消"
-			if cancel, ok := dm.cancels[it.ID]; ok {
-				cancel()
-			}
-			delete(a.downloadSelected, it.ID)
-			canceled++
-			kept = append(kept, it)
-			continue
-		}
-		delete(a.downloadSelected, it.ID)
-		removed++
-	}
-	dm.items = kept
-	if canceled > 0 || removed > 0 {
-		a.saveDownloads()
-		a.pumpDownloads()
-	}
-	return canceled, removed
-}
-
-func (a *app) clearInactiveDownloads() {
-	dm := a.downloads
-	if dm == nil {
-		return
-	}
-	kept := dm.items[:0]
-	for _, it := range dm.items {
-		if it.Status != downloadFailed && it.Status != downloadCanceled {
-			kept = append(kept, it)
-		}
-	}
-	dm.items = kept
-	a.saveDownloads()
-}
-
-func buildDownloadFilename(tr qqmusic.Track, ext string) string {
-	artist := sanitizeFilename(tr.ArtistNames())
-	title := sanitizeFilename(tr.Name)
-	base := title
-	if artist != "" && title != "" {
-		base = artist + " - " + title
-	} else if artist != "" {
-		base = artist
-	}
-	if base == "" {
-		base = fmt.Sprintf("track-%d", tr.ID)
-	}
-	// Keep filename comfortably within Windows/POSIX limits.
-	runes := []rune(base)
-	if len(runes) > 120 {
-		base = strings.TrimSpace(string(runes[:120]))
-	}
-	return base + "." + ext
-}
-
-func sanitizeFilename(name string) string {
-	var b strings.Builder
-	b.Grow(len(name))
-	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
-			continue
-		}
-		switch r {
-		case '<', '>', ':', '"', '/', '\\', '|', '?', '*':
-			b.WriteByte('_')
-		default:
-			if unicode.IsSpace(r) {
-				b.WriteByte(' ')
-			} else {
-				b.WriteRune(r)
-			}
-		}
-	}
-	out := strings.TrimSpace(b.String())
-	out = strings.TrimRight(out, ". ")
-	return out
-}
-
-func uniqueDownloadPath(dir, filename string) string {
-	candidate := filepath.Join(dir, filename)
-	if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
-		return candidate
-	}
-	ext := filepath.Ext(filename)
-	base := strings.TrimSuffix(filename, ext)
-	for i := 2; i < 1000; i++ {
-		next := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", base, i, ext))
-		if _, err := os.Stat(next); errors.Is(err, os.ErrNotExist) {
-			return next
-		}
-	}
-	return filepath.Join(dir, fmt.Sprintf("%s-%d%s", base, time.Now().Unix(), ext))
-}
-
-func formatDownloadError(err error) string {
-	if err == nil {
+// coverURLKey identifies a QQ cover independently of its resizable
+// R<w>x<h>M000 segment and cache-busting query, so playlist thumbnails,
+// Now Playing and system media controls all find a downloaded cover.
+func coverURLKey(rawURL string) string {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
 		return ""
 	}
-	if errors.Is(err, qqmusic.ErrUnavailable) {
-		return "暂无可用音源（可能受版权或会员限制）"
+	if strings.HasPrefix(s, "http://") {
+		s = "https://" + s[len("http://"):]
 	}
-	return err.Error()
+	var out strings.Builder
+	scan, copied := 0, 0
+	found := false
+	for {
+		idx := strings.Index(s[scan:], "T00")
+		if idx < 0 {
+			break
+		}
+		i := scan + idx
+		if i+5 >= len(s) || s[i+3] < '0' || s[i+3] > '9' || s[i+4] != 'R' {
+			scan = i + 3
+			continue
+		}
+		j := i + 5
+		first := j
+		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			j++
+		}
+		if j == first || j >= len(s) || s[j] != 'x' {
+			scan = i + 4
+			continue
+		}
+		j++
+		second := j
+		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			j++
+		}
+		if j == second || j+4 > len(s) || s[j:j+4] != "M000" {
+			scan = i + 4
+			continue
+		}
+		end := j + 4
+		if !found {
+			out.Grow(len(s))
+			found = true
+		}
+		out.WriteString(s[copied : i+4])
+		out.WriteString("R0x0M000")
+		scan, copied = end, end
+	}
+	if !found {
+		return s
+	}
+	out.WriteString(s[copied:])
+	key := out.String()
+	if i := strings.IndexAny(key, "?#"); i >= 0 {
+		key = key[:i]
+	}
+	return key
 }
 
-func downloadQualityBadge(level, format string) string {
-	ext := strings.ToUpper(strings.TrimPrefix(format, "."))
-	switch level {
-	case "hires":
-		if ext == "" {
-			ext = "FLAC"
-		}
-		return "Hi-Res · " + ext
-	case "lossless":
-		if ext == "" {
-			ext = "FLAC"
-		}
-		return ext
-	case "exhigh":
-		if ext == "" {
-			ext = "MP3"
-		}
-		return "320k · " + ext
-	case "higher":
-		if ext == "" {
-			ext = "MP3"
-		}
-		return "HQ · " + ext
-	case "standard":
-		if ext == "" {
-			ext = "MP3"
-		}
-		return "128k · " + ext
+func (a *app) removeDownload(id int64) {
+	if a.downloads == nil {
+		return
 	}
-	return ext
+	removed, err := a.downloads.Remove(id)
+	if err != nil {
+		a.toast = "删除失败"
+	} else if removed {
+		a.toast = "已删除下载"
+	}
+	a.refreshView()
 }
 
-func formatBytes(n int64) string {
-	if n <= 0 {
-		return "0 B"
+func (a *app) clearDownloads() {
+	if a.downloads == nil {
+		return
 	}
-	const (
-		kb = 1024
-		mb = 1024 * kb
-		gb = 1024 * mb
-	)
+	if err := a.downloads.Clear(); err != nil {
+		a.toast = "删除失败"
+	}
+	a.refreshView()
+}
+
+// songDownloadAction describes the download entry in a song menu.
+func (a *app) songDownloadAction(tr *qqmusic.Track) (label string, disabled bool, run func()) {
+	if tr == nil || tr.ID <= 0 {
+		return "下载歌曲", true, nil
+	}
 	switch {
-	case n >= gb:
-		return fmt.Sprintf("%.2f GB", float64(n)/float64(gb))
-	case n >= mb:
-		return fmt.Sprintf("%.1f MB", float64(n)/float64(mb))
-	case n >= kb:
-		return fmt.Sprintf("%.0f KB", float64(n)/float64(kb))
-	default:
-		return fmt.Sprintf("%d B", n)
+	case a.isDownloading(tr.ID):
+		return "正在下载…", true, nil
+	case a.downloads != nil:
+		if _, ok := a.downloadedTrack(tr.ID); ok {
+			return "删除下载", false, func() { a.removeDownload(tr.ID) }
+		}
 	}
+	if tr.Playable() || a.isCached(tr.ID) {
+		return "下载歌曲", false, func() { a.downloadTrack(*tr) }
+	}
+	return "下载歌曲", true, nil
 }

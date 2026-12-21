@@ -2,7 +2,7 @@
   "name": "Lilt",
   "identifier": "dev.amamiya.qqmusic",
   "slug": "lilt",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "out": "build",
   "resources": [
     "LICENSE",
@@ -16,6 +16,9 @@
   "macos": {
     "icon": "assets/icon/AppIcon.icns",
     "minimumSystemVersion": "13.0"
+  },
+  "ios": {
+    "backgroundModes": ["audio"]
   },
   "linux": {
     "comment": "第三方 QQ 音乐原生桌面客户端",

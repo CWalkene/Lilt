@@ -24,6 +24,8 @@ const (
 	pageDaily
 	pageCharts
 	pagePlaylist
+	pageLikedAlbums
+	pageRecent
 	pageSearch
 	pageFM
 	pageArtist
@@ -35,6 +37,7 @@ const (
 	pageSquare
 	pageDownloads
 	pageLibrary
+	pageLocal
 )
 
 type route struct {
@@ -72,24 +75,28 @@ func (a *app) pageState() *pageScrollState {
 // on the main thread: by the views, and by goroutines through post.
 // sessionWrites owns the synchronized state of its persistence worker.
 type app struct {
-	mobile          bool
-	songSheet       *ui.Signal[*qqmusic.Track]
-	viewChanges     *ui.Signal[uint64]
-	artChanges      *ui.Signal[uint64]
-	commentsChanges *ui.Signal[uint64]
-	volumeChanges   *ui.Signal[float64]
-	win             *mygo.Window
-	mainHidden      bool
-	hiddenTrimTimer *time.Timer
-	lastHiddenTrim  atomic.Int64
-	notch           *notch
-	desktopLyrics   *desktopLyrics
-	taskbarLyrics   *taskbarLyrics
-	thumbnailBar    thumbnailBar
-	tray            *mygo.Tray // the icon in the menu bar or notification area, while it shows
-	art             *artCache
-	pl              *player.Player
-	pal             palette
+	mobile            bool
+	songSheet         *ui.Signal[*qqmusic.Track]
+	playlistSheet     *ui.Signal[*mobilePlaylistSheetItem]
+	mobileClearSheet  *ui.Signal[mobileClearTarget]
+	viewChanges       *ui.Signal[uint64]
+	artChanges        *ui.Signal[uint64]
+	commentsChanges   *ui.Signal[uint64]
+	membershipChanges *ui.Signal[uint64]
+	volumeChanges     *ui.Signal[float64]
+	win               *mygo.Window
+	mainHidden        bool
+	hiddenTrimTimer   *time.Timer
+	lastHiddenTrim    atomic.Int64
+	notch             *notch
+	desktopLyrics     *desktopLyrics
+	taskbarLyrics     *taskbarLyrics
+	thumbnailBar      thumbnailBar
+	tray              *mygo.Tray // the icon in the menu bar or notification area, while it shows
+	art               *artCache
+	pl                *player.Player
+	media             *mobileMedia
+	pal               palette
 
 	refreshWindowChrome func()
 	systemAppearance    mygo.ThemeSource
@@ -100,7 +107,9 @@ type app struct {
 	profile         *qqmusic.Profile
 	profileVerified bool
 	homeAccount     *qqmusic.Profile
+	membership      membershipState
 	mine, saved     []qqmusic.Playlist // the listener's playlists: made, and saved
+	playlistFavs    map[int64]*playlistFavorite
 	recPlaylists    []qqmusic.Playlist // playlists picked for the listener by the home feed
 	songShelves     *songShelfData
 	shelfPagers     map[*qqmusic.SongShelf]*songShelfPager
@@ -118,18 +127,21 @@ type app struct {
 	toast           string   // a message to show once
 	picked          pickedUp // the song a login picked up, waiting to play
 
-	daily         []qqmusic.Track
-	dailySpin     spinState          // the record on the daily card
-	dailyBars     barState           // the bars on its play button
-	dailyBackdrop dailyBackdropCache // cached shader backdrop for the home daily card
-	featured      []qqmusic.Playlist
-	charts        []qqmusic.Playlist
-	homeErr       string
-	homeLoading   bool
-	homeGen       int
-	homeCache     homeCacheState
-	homeWriter    homeCacheWriter
-	square        squareState
+	daily                []qqmusic.Track
+	dailySpin            spinState          // the record on the daily card
+	dailyBars            barState           // the bars on its play button
+	radioBars            barState           // the bars on the mobile radio hero card
+	dailyBackdrop        dailyBackdropCache // cached shader backdrop for the home daily card
+	featured             []qqmusic.Playlist
+	charts               []qqmusic.Playlist
+	homeErr              string
+	homeLoading          bool
+	homeGen              int
+	homeCache            homeCacheState
+	homeWriter           homeCacheWriter
+	mobileRefreshing     bool
+	mobileRefreshPending bool
+	square               squareState
 
 	playlists       map[int64]*qqmusic.Playlist
 	playlistLRU     []int64
@@ -216,7 +228,7 @@ type app struct {
 
 	rowBars          barState
 	activePageScroll *ui.Signal[*ui.ScrollState]
-	collectionTabs   *ui.Animated
+	segmentSlides    map[segmentKey]*segmentSlide
 	barScrub         scrubState
 	npScrub          scrubState
 	backdropCache    backdropCache // the backdrop of Now Playing, as last painted
@@ -226,15 +238,9 @@ type app struct {
 	sig              playerSig
 	quitting         bool
 
-	downloads         *downloadManager
-	downloadScroll    [2]listScrollState
-	downloadDirError  string
-	downloadSelecting bool
-	downloadSelected  map[string]bool
 	settings          settings
 	settingsWin                   *mygo.Window
 	settingsPane                  ui.Element
-	appearanceSlide               segmentSlide
 	cacheUsed                     int64  // the bytes the song cache takes, -1 until measured
 	cacheDirError                 string // a directory selection that could not be applied
 	cacheMoving                   bool
@@ -244,10 +250,23 @@ type app struct {
 	cacheMoveEpoch                uint64
 	cacheMoveTimer                *time.Timer
 	update                        appUpdate
+	downloads                     *downloadManager
+	downloadQueue                 downloadQueueState
+	downloadDirError              string
+	localMusic                    *localMusicLibrary
+	localScanning                 atomic.Bool
+	cachedTracks                  *cachedTrackStore
+	cachedTrackKey                string
 
 	restored      bool // playback picked up where it was left
 	sessionWrites sessionWriter
 	sessionDue    bool // a save of the session is due
+
+	recent        []recentPlay
+	recentLoaded  bool // the saved history was read (or absent)
+	recentLoading bool
+	playedKey     string // the last track recorded in the recent history
+	recentWrites  recentWriter
 }
 
 // viewRevision makes a binding follow changes to main-thread app data.
@@ -303,6 +322,19 @@ func (a *app) refreshComments() {
 	}
 }
 
+func (a *app) membershipRevision() uint64 {
+	if a.membershipChanges == nil {
+		a.membershipChanges = ui.NewSignal(uint64(0))
+	}
+	return a.membershipChanges.Get()
+}
+
+func (a *app) refreshMembership() {
+	if a.membershipChanges != nil {
+		a.membershipChanges.Set(a.membershipChanges.Peek() + 1)
+	}
+}
+
 func (a *app) action(fn func()) func() {
 	return func() {
 		if a.cacheMoving {
@@ -320,6 +352,16 @@ func (a *app) commentAction(fn func()) func() {
 		}
 		fn()
 		a.refreshComments()
+	}
+}
+
+func (a *app) membershipAction(fn func()) func() {
+	return func() {
+		if a.cacheMoving {
+			return
+		}
+		fn()
+		a.refreshMembership()
 	}
 }
 
@@ -419,6 +461,30 @@ func (a *app) postComments(fn func() bool) {
 	})
 }
 
+// postMembership runs fn on the main thread and refreshes only membership
+// bindings, so opening the account popover never rebuilds the page behind it.
+func (a *app) postMembership(fn func() bool) {
+	apply := func() bool {
+		if !fn() {
+			return false
+		}
+		a.refreshMembership()
+		return true
+	}
+	if a.postFn != nil {
+		a.postFn(func() { apply() })
+		return
+	}
+	if a.win == nil {
+		return
+	}
+	a.win.Update(func() {
+		if apply() {
+			invalidateWindow(a.win)
+		}
+	})
+}
+
 func (a *app) redraw() {
 	a.refreshView()
 	if a.win != nil {
@@ -495,6 +561,8 @@ func (a *app) resumeMainWindow() {
 // playerChanged keeps every window in sync, including seeks while paused.
 func (a *app) playerChanged() {
 	a.syncSongFans()
+	a.rememberCurrentTrack()
+	a.notePlayback()
 	a.syncThumbnailBar()
 	if a.notch != nil {
 		a.notch.lyricRevision++
@@ -507,6 +575,9 @@ func (a *app) playerChanged() {
 		a.taskbarLyrics.syncCoverWindow()
 	}
 	a.keepSession()
+	if a.media != nil {
+		a.media.refresh()
+	}
 	a.redraw()
 }
 
@@ -533,6 +604,43 @@ func (a *app) canHideOnClose() bool {
 // Linux styles the GTK window and returns a callback to refresh its style.
 var styleWindowChrome = func(*mygo.Window) func() { return nil }
 
+func newApp(mobile bool) *app {
+	return &app{
+		mobile:         mobile,
+		homeLoading:    true,
+		accountRestore: accountRestoreState{boot: true},
+		playlists:      map[int64]*qqmusic.Playlist{},
+		loadingPl:      map[int64]bool{},
+		plErr:          map[int64]string{},
+		artists:        map[int64]*artistData{},
+		albums:         map[int64]*albumData{},
+		users:          map[int64]*userData{},
+		searches:       map[route]*searchData{},
+		lyricAt:        -1,
+		queueAt:        -1,
+		cacheUsed:      -1,
+	}
+}
+
+// initPlayer sets up playback before the window, which lays out its content
+// as it is made and asks the player what plays.
+func (a *app) initPlayer() {
+	a.art = newArtCache(a.postArt)
+	a.pl = player.New(a.post)
+	a.pl.Quality = func() string { return a.settings.Quality }
+	a.pl.Normalize = func() string { return a.settings.volumeBalance() }
+	a.pl.PlaybackFade = func() bool { return a.settings.PlaybackFade }
+	a.pl.Cache = newSongCache(a.settings)
+	a.art.disk = a.pl.Cache
+	a.initLocalLibrary()
+	a.pl.Changed = a.playerChanged
+	if a.mobile {
+		a.initMobileMedia()
+	}
+	a.volume = a.settings.Volume
+	a.pl.SetVolume(a.volume)
+}
+
 // Run runs the app until it quits.
 func Run() error {
 	const mobile = runtime.GOOS == "android" || runtime.GOOS == "ios"
@@ -549,132 +657,23 @@ func Run() error {
 			migrateWindowStates(filepath.Join(dir, "window-state.json"))
 		}
 	}
-	a := &app{
-		mobile:         mobile,
-		homeLoading:    true,
-		accountRestore: accountRestoreState{boot: true},
-		playlists:      map[int64]*qqmusic.Playlist{},
-		loadingPl:      map[int64]bool{},
-		plErr:          map[int64]string{},
-		artists:        map[int64]*artistData{},
-		albums:         map[int64]*albumData{},
-		users:          map[int64]*userData{},
-		searches:       map[route]*searchData{},
-		lyricAt:        -1,
-		queueAt:        -1,
-		cacheUsed:      -1,
-	}
+	a := newApp(mobile)
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
-		a.loadDownloads()
-		if mobile && a.settings.ProgressEffect == "" && !a.settings.Smoke {
-			a.settings.setProgressEffect(progressSquiggly)
-		}
-		if !mobile {
-			a.startUpdateChecks()
-			a.systemAppearance = watchSystemAppearance(a.systemAppearanceChanged)
+		a.loadRecent()
+		if mobile {
+			a.prepareMobile()
+		} else {
+			a.prepareDesktop()
 		}
 		a.applyAppearance()
 		a.npPane = a.lyricsPaneChosen()
-		// Before the window: on Windows it lays out its content as it is
-		// made, and the view asks the player what plays.
-		a.art = newArtCache(a.postArt)
-		a.pl = player.New(a.post)
-		a.pl.Quality = func() string { return a.settings.Quality }
-		a.pl.Normalize = func() string { return a.settings.volumeBalance() }
-		a.pl.PlaybackFade = func() bool { return a.settings.PlaybackFade }
-		a.pl.Cache = newSongCache(a.settings)
-		a.art.disk = a.pl.Cache
-		a.pl.Changed = a.playerChanged
-		a.volume = a.settings.Volume
-		a.pl.SetVolume(a.volume)
+		a.initPlayer()
 		if mobile {
-			a.win = mygo.NewWindow(mygo.WindowOptions{
-				Title:           mygo.App.Name(),
-				BackgroundColor: "light-dark(#fbfdfc, #101211)",
-				Content:         ui.View(a.view),
-			})
-			a.boot()
-			// Mobile hosts can reclaim a background process without a quit event.
-			mygo.Power.OnSuspend(func() {
-				a.suspendMainWindow()
-				a.saveSession()
-			})
-			mygo.Power.OnResume(func() {
-				a.resumeMainWindow()
-				a.freshenHome()
-			})
+			a.startMobile()
 			return
 		}
-		vibrancy := a.settings.sidebarVibrancy()
-		solidSidebar := runtime.GOOS == "windows" && vibrancy == mygo.VibrancyNone
-		if solidSidebar {
-			// Windows needs material support at creation to switch back to a backdrop later.
-			vibrancy = mygo.VibrancyAcrylic
-		}
-		a.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:         mygo.App.Name(),
-			Width:         1180,
-			Height:        780,
-			MinWidth:      880,
-			MinHeight:     580,
-			Maximized:     true,
-			StateKey:      "main",
-			TitleBarStyle: mygo.TitleBarHidden,
-			// As tall as the edge over a page (Linux, Windows).
-			TitleBarHeight: buttonsHeight,
-			// Inset from the corner, within the sidebar, as macOS 26's
-			// apps with a sidebar place them.
-			TrafficLightPosition: &mygo.Point{X: 20, Y: 20},
-			Vibrancy:             vibrancy,
-			Hidden:               solidSidebar,
-			BackgroundColor:      "light-dark(#fbfdfc, #101211)",
-			Content:              ui.View(a.view),
-		})
-		a.refreshWindowChrome = styleWindowChrome(a.win)
-		if runtime.GOOS == "windows" {
-			a.thumbnailBar.set = a.win.SetThumbBar
-			a.thumbnailBar.dark = taskbarUsesDarkTheme
-			a.thumbnailBar.offTheme = mygo.Theme.OnUpdated(a.syncThumbnailTheme)
-			a.syncThumbnailBar()
-		}
-		if solidSidebar {
-			a.win.SetVibrancy(mygo.VibrancyNone)
-			a.win.OnReadyToShow(a.win.Show)
-		}
-		a.setMenu()
-		a.boot()
-		a.startPendingCacheMigration()
-		// The notch player is macOS's, over its menu bar: elsewhere it would
-		// hang at the top of the screen as a black box.
-		if runtime.GOOS == "darwin" {
-			a.notch = newNotch(a)
-		}
-		// From the menu bar alone, the Dock icon shows while the window
-		// does.
-		a.syncDock()
-		a.win.OnShow(a.syncDock)
-		a.win.OnShow(a.resumeMainWindow)
-		a.win.OnHide(a.syncDock)
-		a.win.OnHide(a.suspendMainWindow)
-		a.win.OnMinimize(a.suspendMainWindow)
-		a.win.OnRestore(a.resumeMainWindow)
-		// Shown or switched to the morning after, it shows the new day's.
-		a.win.OnFocus(func() {
-			a.freshenHome()
-			a.resumeMainWindow()
-		})
-		a.applyTray()
-		a.syncDesktopLyrics()
-		a.syncTaskbarLyrics()
-		if shotHook != nil {
-			shotHook(a)
-		}
-		// Closing the window follows the listener's choice. Without a tray
-		// or Dock to bring it back, closing it always quits.
-		a.win.OnClose(func(e *mygo.CloseEvent) {
-			a.mainWindowClose(e, a.win.Hide, mygo.App.Quit)
-		})
+		a.startDesktop()
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting = true
@@ -696,7 +695,9 @@ func Run() error {
 		a.settings.Volume = a.volume
 		a.settings.save()
 		a.saveSession()
+		a.saveRecent()
 		a.shutdownDownloads()
+		a.flushLocalStores()
 		qqmusic.FlushLoudnessCache()
 	})
 	// Windows leaves an icon in the notification area after its app until

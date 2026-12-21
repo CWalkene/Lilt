@@ -70,17 +70,21 @@ func (a *app) moreLikedAlbums(d *likedAlbumData) {
 }
 
 func (a *app) likedPlaylistPage(id int64) {
+	if a.mobile {
+		a.mobileLikedPlaylistPage(id)
+		return
+	}
 	pl := a.playlists[id]
 	content := route{page: pagePlaylist, id: id}
 	header := func() {
 		a.likedCollectionHeader(id)
 		ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Margin(0, 0, 18, 0)).Children(func() {
 			tab := a.route.tab
-			segmentedWithPosition(&tab, func() {
+			a.segments(segmentLiked, &tab, func() {
 				r := a.route
 				r.tab = tab
 				a.show(r)
-			}, a.collectionTabs, "单曲", "专辑")
+			}, "单曲", "专辑")
 		})
 	}
 	if a.route.tab == 1 {
@@ -122,13 +126,15 @@ func (a *app) likedPlaylistPage(id int64) {
 	a.trackRowsWithKey(content, &a.likedScroll.songs, pl.Tracks, true, header)
 }
 
+func (a *app) likedAlbumsPage() {
+	if a.mobile {
+		a.mobileLikedAlbumsPage()
+	}
+}
+
 func (a *app) likedCollectionHeader(id int64) {
 	if a.mobile {
-		var tracks []qqmusic.Track
-		if pl := a.playlists[id]; pl != nil {
-			tracks = pl.Tracks
-		}
-		a.phoneCollection("收藏", "我喜欢", "", tracks)
+		a.mobileLikedHeader(id)
 		return
 	}
 	p := a.pal
@@ -271,7 +277,7 @@ func (a *app) albumLikeAnswered(uid int64, d *albumData, liked bool, err error) 
 	d.liked, d.likeKnown = liked, true
 	// Re-read the collection next time; its ordering belongs to QQ Music.
 	a.likedAlbums = nil
-	if a.route.page == pagePlaylist && a.route.tab == 1 && a.isLikedPlaylist(a.route.id) {
+	if a.route.page == pageLikedAlbums || a.route.page == pagePlaylist && a.route.tab == 1 && a.isLikedPlaylist(a.route.id) {
 		a.loadLikedAlbums(false)
 	}
 }
@@ -321,6 +327,9 @@ func (a *app) loadLiked(uid int64) {
 // toggleLike updates the song's heart immediately and rolls it back if
 // the request fails. Signed out, it asks the listener to sign in.
 func (a *app) toggleLike(tr *qqmusic.Track) {
+	if tr == nil || isLocalTrack(*tr) {
+		return
+	}
 	if a.profile == nil {
 		a.showMain()
 		a.openLogin()
@@ -337,6 +346,9 @@ func (a *app) toggleLike(tr *qqmusic.Track) {
 	gen := a.likeGen[id] + 1
 	a.likeGen[id] = gen
 	a.setLiked(id, like)
+	if a.media != nil {
+		a.media.refresh()
+	}
 	go func() {
 		err := likeSong(id, like)
 		a.post(func() {
@@ -346,6 +358,9 @@ func (a *app) toggleLike(tr *qqmusic.Track) {
 			if err != nil {
 				a.setLiked(id, !like)
 				a.toast = "操作失败，请稍后再试"
+				if a.media != nil {
+					a.media.refresh()
+				}
 				return
 			}
 			a.refreshSongFans(id)
@@ -374,13 +389,16 @@ func (a *app) toggleLike(tr *qqmusic.Track) {
 
 // isLiked reports whether the listener likes the song.
 func (a *app) isLiked(tr *qqmusic.Track) bool {
+	if tr == nil || isLocalTrack(*tr) {
+		return false
+	}
 	return a.liked[tr.ID]
 }
 
 // likeCurrent toggles the current song's like from the keyboard (⌘D).
 func (a *app) likeCurrent() {
 	tr := a.pl.Current()
-	if tr == nil {
+	if tr == nil || isLocalTrack(*tr) {
 		return
 	}
 	a.toggleLike(tr)
@@ -407,6 +425,10 @@ func (a *app) setLiked(id int64, like bool) {
 
 // rowLikeButton keeps the liked heart visible and fades in the others on dwell.
 func (a *app) rowLikeButton(tr *qqmusic.Track, size float32, color s.Color, revealed func() bool) {
+	if isLocalTrack(*tr) {
+		ui.Box().Style(s.Width(32), s.Height(32))
+		return
+	}
 	visible := func() bool {
 		a.viewRevision()
 		return a.isLiked(tr) || revealed()
@@ -435,6 +457,13 @@ func (a *app) playingLikeButton(tr *qqmusic.Track, size float32, color s.Color, 
 }
 
 func (a *app) likeButtonWithFans(tr *qqmusic.Track, size float32, color s.Color, fans bool, surface ...buttonSurface) ui.Element {
+	if tr == nil || isLocalTrack(*tr) {
+		w := size + 16
+		if fans {
+			w += 40
+		}
+		return ui.Box().Style(s.Width(w), s.Height(size+16), s.NoShrink(true))
+	}
 	c := ui.Current()
 	liked := func() bool {
 		a.viewRevision()

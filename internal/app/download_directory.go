@@ -11,7 +11,10 @@ import (
 )
 
 // Tests replace the native picker without opening a system dialog.
-var pickDownloadDirectory = mygo.Dialog.Open
+var (
+	pickDownloadDirectory = mygo.Dialog.Open
+	openDownloadPath      = mygo.Shell.OpenPath
+)
 
 func (a *app) downloadDirectoryRow() {
 	c := ui.Current()
@@ -109,6 +112,13 @@ func (a *app) setDownloadDirectory(dir string) error {
 	}
 	a.settings.DownloadDir = dir
 	a.downloadDirError = ""
+	if a.downloads != nil {
+		if dir != "" {
+			a.downloads.SetAudioDir(dir)
+		} else {
+			a.downloads.SetAudioDir(defaultDownloadDir())
+		}
+	}
 	_ = a.settings.save()
 	return nil
 }

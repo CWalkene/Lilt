@@ -81,11 +81,11 @@ func (a *app) settingsView() {
 	})
 	ui.Watch(a.viewRevision, func(_, _ uint64) {
 		if a.update.settingsToast != "" {
-			c.Toast(a.update.settingsToast)
+			a.showToast(c, a.update.settingsToast)
 			a.update.settingsToast = ""
 		}
 	})
-	placeToastViewport(func() bool { return false }, func() (float32, float32) { return 0, c.Theme().Space(6) })
+	placeToastViewport(func() bool { return false }, false, func() (float32, float32) { return 0, c.Theme().Space(6) })
 	a.cacheMigrationOverlay(false)
 }
 
@@ -141,7 +141,7 @@ func (a *app) settingsContent(dark bool) {
 					i = k
 				}
 			}
-			settingSegmentsSlide(&i, &a.appearanceSlide, func() {
+			a.segments(segmentAppearance, &i, func() {
 				s.Appearance = modes[i]
 				a.changed()
 			}, "跟随系统", "浅色", "深色")
@@ -160,7 +160,7 @@ func (a *app) settingsContent(dark bool) {
 						i = k
 					}
 				}
-				settingSegments(&i, func() {
+				a.segments(segmentSidebarMaterial, &i, func() {
 					s.SidebarMaterial = modes[i]
 					if a.win != nil {
 						a.win.SetVibrancy(s.sidebarVibrancy())
@@ -239,25 +239,26 @@ func (a *app) settingsContent(dark bool) {
 		})
 	}
 
-	group("播放与音质", func() {
-		row("音质", "下一首生效", func() {
-			labels := make([]string, len(qualityLevels))
-			chosen := qualityLevels[1].label
-			for i, q := range qualityLevels {
-				labels[i] = q.label
-				if q.level == s.Quality {
-					chosen = q.label
+	qualitySelect := func(key, label, current string, target *string) {
+		labels, selected := qualityOptions(current)
+		chosen := labels[selected]
+		settingSelect(&chosen, labels).Key(key).Label(label).OnChange(func() {
+			for _, q := range qualityLevels {
+				if q.label == chosen {
+					*target = q.level
 				}
 			}
-			settingSelect(&chosen, labels).Key("quality").Label("选择音质").OnChange(func() {
-				for _, q := range qualityLevels {
-					if q.label == chosen {
-						s.Quality = q.level
-					}
-				}
-				s.save()
-				a.redraw()
-			})
+			s.save()
+			a.redraw()
+		})
+	}
+
+	group("播放与音质", func() {
+		row("播放音质", "下一首生效", func() {
+			qualitySelect("quality", "选择播放音质", s.Quality, &s.Quality)
+		})
+		row("下载音质", "新下载生效", func() {
+			qualitySelect("download-quality", "选择下载音质", s.downloadQuality(), &s.DownloadQuality)
 		})
 		row("音量平衡", "", func() {
 			labels := make([]string, len(volumeBalances))
@@ -340,7 +341,7 @@ func (a *app) settingsContent(dark bool) {
 				if s.lyricsMode() == lyricsTaskbar {
 					i = 1
 				}
-				settingSegments(&i, func() {
+				a.segments(segmentLyricsMode, &i, func() {
 					mode := lyricsDesktop
 					if i == 1 {
 						mode = lyricsTaskbar
@@ -358,7 +359,7 @@ func (a *app) settingsContent(dark bool) {
 				if s.DesktopLyricsDoubleLine {
 					i = 1
 				}
-				settingSegments(&i, func() {
+				a.segments(segmentDesktopLyricsLines, &i, func() {
 					s.DesktopLyricsDoubleLine = i == 1
 					s.save()
 					a.redraw()
@@ -380,7 +381,7 @@ func (a *app) settingsContent(dark bool) {
 				case taskbarLyricsAlignRight:
 					i = 2
 				}
-				segmented(&i, func() {
+				a.segments(segmentTaskbarAlignment, &i, func() {
 					a.setTaskbarLyricsAlignment([]string{"", taskbarLyricsAlignLeft, taskbarLyricsAlignRight}[i])
 				}, "自动", "靠左", "靠右")
 			})
@@ -389,7 +390,7 @@ func (a *app) settingsContent(dark bool) {
 				if s.TaskbarLyricsMaterial == taskbarMaterialWhite {
 					i = 1
 				}
-				settingSegments(&i, func() {
+				a.segments(segmentTaskbarMaterial, &i, func() {
 					a.setTaskbarLyricsMaterial([]string{taskbarMaterialAcrylic, taskbarMaterialWhite}[i])
 				}, "亚克力", "白色")
 			})
@@ -402,9 +403,11 @@ func (a *app) settingsContent(dark bool) {
 		})
 	})
 
-	group("下载", func() {
-		a.downloadDirectoryRow()
-	})
+	if !a.mobile {
+		group("下载", func() {
+			a.downloadDirectoryRow()
+		})
+	}
 
 	group("缓存", func() {
 		ui.DynamicOn(func() string { a.viewRevision(); return a.cacheUsage() }, func(usage string) {

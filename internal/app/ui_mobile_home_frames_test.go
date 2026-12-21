@@ -42,7 +42,7 @@ func TestMobileBrowseFrames(t *testing.T) {
 
 // seedMobileCover stores a tinted cover at the sizes the mobile home asks for.
 func seedMobileCover(a *app, url string, tint s.Color) {
-	for _, px := range []int{120, 300, 500} {
+	for _, px := range []int{120, 180, 300, 500} {
 		a.art.art[qqmusic.Sized(url, px)] = &artwork{
 			bmp: solidBitmap(tint), backdrop: solidBitmap(tint), tint: tint, ready: artBackdrop,
 		}
@@ -65,12 +65,13 @@ func mobileBrowseFixture(page pageKind) *app {
 	a.daily = daily
 	a.songShelves = &songShelfData{shelves: []qqmusic.SongShelf{{Title: "值得红心的宝藏歌曲", Tracks: a.daily}}}
 	recTints := []s.Color{s.RGB(78, 150, 118), s.RGB(196, 116, 96), s.RGB(92, 122, 186), s.RGB(170, 104, 168), s.RGB(214, 160, 86), s.RGB(96, 158, 172)}
+	recPlays := []float64{9640000, 1410000, 320000, 128000000, 85000, 4200000}
 	for i, title := range []string{"春日来信", "深夜循环", "雨后散步", "日系摇滚", "晴空之下", "温柔晚风"} {
 		url := fmt.Sprintf("rec-%d", i)
 		seedMobileCover(a, url, recTints[i%len(recTints)])
-		a.recPlaylists = append(a.recPlaylists, qqmusic.Playlist{ID: int64(100 + i), Name: title, CoverURL: url})
+		a.recPlaylists = append(a.recPlaylists, qqmusic.Playlist{ID: int64(100 + i), Name: title, CoverURL: url, PlayCount: recPlays[i%len(recPlays)]})
 	}
-	chartTints := []s.Color{s.RGB(214, 108, 92), s.RGB(206, 92, 124), s.RGB(96, 132, 206), s.RGB(92, 168, 128), s.RGB(188, 142, 84), s.RGB(140, 116, 194)}
+	chartTints := []s.Color{s.RGB(18, 20, 22), s.RGB(24, 22, 24), s.RGB(96, 132, 206), s.RGB(92, 168, 128), s.RGB(188, 142, 84), s.RGB(140, 116, 194)}
 	for i, title := range []string{"飙升榜", "热歌榜", "新歌榜", "流行指数榜", "摇滚榜", "日本榜"} {
 		url := fmt.Sprintf("chart-%d", i)
 		seedMobileCover(a, url, chartTints[i%len(chartTints)])
@@ -119,5 +120,41 @@ func TestMobileDockFrames(t *testing.T) {
 		tt.Advance(time.Second)
 		tt.Frame()
 		saveSettingsFrame(t, "mobile-dock-"+name+".png", tt)
+	}
+}
+
+// Render both dock materials while a different tab is pressed, in both appearances and dock widths.
+func TestMobileDockPressFrames(t *testing.T) {
+	if os.Getenv("NM_FRAMES") == "" {
+		t.Skip()
+	}
+	for _, style := range []string{mobileGlassLiquid, mobileGlassFrosted} {
+		for _, dark := range []bool{false, true} {
+			for _, compact := range []bool{false, true} {
+				a := mobileBrowseFixture(pageHome)
+				a.settings.MobileGlassStyle = style
+				if compact {
+					a.pl.Cue(a.daily)
+				}
+				tt := ui.NewTester(a.view, 390, 844)
+				tt.SetDark(dark)
+				tt.Advance(time.Second)
+				search, ok := tt.Find("搜索")
+				if !ok {
+					t.Fatal("missing search tab")
+				}
+				tt.FingerDown(search.Center())
+				tt.Advance(160 * time.Millisecond)
+				appearance, width := "light", "idle"
+				if dark {
+					appearance = "dark"
+				}
+				if compact {
+					width = "compact"
+				}
+				saveSettingsFrame(t, fmt.Sprintf("mobile-dock-press-%s-%s-%s.png", style, appearance, width), tt)
+				tt.Close()
+			}
+		}
 	}
 }
