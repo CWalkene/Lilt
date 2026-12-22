@@ -352,7 +352,7 @@ func songDetail(ctx context.Context, id int64) (Track, error) {
 	track, err := songDetailRequests.do(ctx, key, func(ctx context.Context) (Track, error) {
 		var data object
 		t, _ := knownTrack(id)
-		param := map[string]any{"song_type": 0, "song_mid": t.MID, "song_id": numericID}
+		param := map[string]any{"song_type": 0, "song_mid": t.MID, "song_id": id}
 		if err := rpcWithSession(ctx, session, "music.pf_song_detail_svr", "get_song_detail_yqq", param, &data, nil, nil); err != nil {
 			return Track{}, err
 		}

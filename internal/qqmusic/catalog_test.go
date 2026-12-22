@@ -63,6 +63,19 @@ func TestSongDetailsCoalesceByAccount(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
+			var req struct {
+				Req struct {
+					Param struct {
+						SongID any `json:"song_id"`
+					} `json:"param"`
+				} `json:"req_0"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				return nil, err
+			}
+			if got, ok := req.Req.Param.SongID.(float64); !ok || int64(got) != id {
+				t.Errorf("song_id = %#v, want numeric %d", req.Req.Param.SongID, id)
+			}
 			calls <- cookie.Value
 			<-release
 			body := fmt.Sprintf(`{"code":0,"req_0":{"code":0,"data":{"track_info":{"id":%d,"mid":"song-%s"}}}}`, id, cookie.Value)
