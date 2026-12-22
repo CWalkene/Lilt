@@ -969,44 +969,56 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 	cache := p.Cache
 	offlineCover := p.OfflineCover
 	offlineLyrics := p.OfflineLyrics
-	coverURL := qqmusic.Sized(t.Album.PicURL, 600)
-	if coverURL != "" {
-		if _, _, local := localmusic.ParseLocalCoverURL(coverURL); local {
-			go func() {
-				cover, err := localmusic.ReadLocalCoverURL(coverURL)
-				if err == nil && len(cover) > 0 {
-					p.post(func() {
-						if trackCtx.Err() == nil && gen == p.gen {
-							p.announce(&t, cover)
-						}
-					})
-				}
-			}()
-		} else if t.ID > 0 || strings.HasPrefix(coverURL, "http://") || strings.HasPrefix(coverURL, "https://") {
-			fetch := fetchCover
-			go func() {
-				var cover []byte
-				var err error
-				if t.ID > 0 && offlineCover != nil {
-					if saved, ok := offlineCover(t); ok && len(saved) > 0 {
-						cover = saved
+	loadCover := func(t qqmusic.Track) {
+		coverURL := qqmusic.Sized(t.Album.PicURL, 600)
+		if coverURL != "" {
+			if _, _, local := localmusic.ParseLocalCoverURL(coverURL); local {
+				go func() {
+					cover, err := localmusic.ReadLocalCoverURL(coverURL)
+					if err == nil && len(cover) > 0 {
+						p.post(func() {
+							if trackCtx.Err() == nil && gen == p.gen {
+								p.announce(&t, cover)
+							}
+						})
 					}
-				}
-				if len(cover) == 0 {
-					if cache != nil {
-						if cached, ok := cache.LookupCover(coverURL); ok {
-							cover = cached
+				}()
+			} else if t.ID > 0 || strings.HasPrefix(coverURL, "http://") || strings.HasPrefix(coverURL, "https://") {
+				fetch := fetchCover
+				go func() {
+					var cover []byte
+					var err error
+					if t.ID > 0 && offlineCover != nil {
+						if saved, ok := offlineCover(t); ok && len(saved) > 0 {
+							cover = saved
+						}
+					}
+					if len(cover) == 0 {
+						if cache != nil {
+							if cached, ok := cache.LookupCover(coverURL); ok {
+								cover = cached
+							} else {
+								cover, err = fetch(trackCtx, coverURL)
+								if err == nil && trackCtx.Err() == nil {
+									cache.KeepCover(coverURL, cover)
+								}
+							}
 						} else {
 							cover, err = fetch(trackCtx, coverURL)
-							if err == nil && trackCtx.Err() == nil {
-								cache.KeepCover(coverURL, cover)
-							}
 						}
-					} else {
-						cover, err = fetch(trackCtx, coverURL)
 					}
-				}
-				if err == nil && len(cover) > 0 {
+					if err == nil && len(cover) > 0 {
+						p.post(func() {
+							if trackCtx.Err() == nil && gen == p.gen {
+								p.announce(&t, cover)
+							}
+						})
+					}
+				}()
+			}
+		} else if t.ID > 0 && offlineCover != nil {
+			go func() {
+				if cover, ok := offlineCover(t); ok && len(cover) > 0 {
 					p.post(func() {
 						if trackCtx.Err() == nil && gen == p.gen {
 							p.announce(&t, cover)
@@ -1015,17 +1027,8 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 				}
 			}()
 		}
-	} else if t.ID > 0 && offlineCover != nil {
-		go func() {
-			if cover, ok := offlineCover(t); ok && len(cover) > 0 {
-				p.post(func() {
-					if trackCtx.Err() == nil && gen == p.gen {
-						p.announce(&t, cover)
-					}
-				})
-			}
-		}()
 	}
+	loadCover(t)
 
 	lyricsForTrack := songLyrics
 	localLyrics := p.LocalLyrics
@@ -1109,6 +1112,20 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 				}
 				return
 			}
+			if updated, changed := completeTrackMetadata(t); changed {
+				hadCover := t.Album.PicURL != ""
+				t = updated
+				p.track = &updated
+				if p.at >= 0 && p.at < len(p.order) && p.queue[p.order[p.at]].ID == updated.ID {
+					queue := slices.Clone(p.queue)
+					queue[p.order[p.at]] = updated
+					p.queue = queue
+					p.markQueueChanged()
+				}
+				if !hadCover && updated.Album.PicURL != "" {
+					loadCover(updated)
+				}
+			}
 			p.stream, p.info = s, info
 			p.out = audio.NewPlayer(s).SetPrimary(true).SetPreRoll(true)
 			// From its middle, as a session picked up again, it fades in.
@@ -1153,6 +1170,42 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 			}
 		}
 	}()
+}
+
+func completeTrackMetadata(t qqmusic.Track) (qqmusic.Track, bool) {
+	if t.ID <= 0 || !t.NeedsDetails && t.Duration > 0 && t.Album.PicURL != "" && t.Album.ID > 0 && t.MediaMID != "" {
+		return t, false
+	}
+	known, ok := qqmusic.KnownTrack(t.ID)
+	if !ok || known.NeedsDetails || known.ID != t.ID || known.MID == "" {
+		return t, false
+	}
+	if known.Name == "" {
+		known.Name = t.Name
+	}
+	if len(known.Artists) == 0 {
+		known.Artists = t.Artists
+	}
+	if known.Album.ID == 0 && t.Album.ID != 0 {
+		known.Album = t.Album
+	} else if known.Album.PicURL == "" && t.Album.PicURL != "" {
+		known.Album.PicURL = t.Album.PicURL
+	}
+	if known.Duration == 0 {
+		known.Duration = t.Duration
+	}
+	if known.Volume == nil {
+		known.Volume = t.Volume
+	}
+	changed := (t.NeedsDetails && !known.NeedsDetails) ||
+		(t.Duration == 0 && known.Duration > 0) ||
+		(t.Album.PicURL == "" && known.Album.PicURL != "") ||
+		(t.Album.ID == 0 && known.Album.ID != 0) ||
+		(t.MediaMID == "" && known.MediaMID != "")
+	if !changed {
+		return t, false
+	}
+	return known, true
 }
 
 const loudnessWait = 50 * time.Millisecond
@@ -1247,6 +1300,11 @@ func openTrackWithOffline(ctx context.Context, cache *Cache, offline func(int64)
 		info, err = songURL(ctx, t.ID, level)
 		if err != nil {
 			return nil, nil, nil, err
+		}
+		if t.Duration == 0 {
+			if known, ok := qqmusic.KnownTrack(t.ID); ok && known.Duration > 0 {
+				t.Duration = known.Duration
+			}
 		}
 		dl = cache.download(ctx, t.ID, info)
 	}

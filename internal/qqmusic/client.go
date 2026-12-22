@@ -174,6 +174,20 @@ func rememberAlbums(albums []AlbumProfile) {
 	}
 }
 
+// KnownTrack returns the playback metadata remembered for id, if any.
+func KnownTrack(id int64) (Track, bool) {
+	t, ok := knownTrack(id)
+	if !ok {
+		return Track{}, false
+	}
+	t.Artists = slices.Clone(t.Artists)
+	if t.Volume != nil {
+		volume := *t.Volume
+		t.Volume = &volume
+	}
+	return t, true
+}
+
 // knownTrack returns the subset of Track fields remembered for playback
 // resolution and sparse search completion, omitting fields such as Fee,
 // Privilege, and Alias.
