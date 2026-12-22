@@ -12,6 +12,8 @@ const scrollHoverQuiet = 100 * time.Millisecond
 const listHoverGlideDuration = 175 * time.Millisecond
 const rowHoverRevealDelay = 0
 const rowHoverFadeDuration = time.Nanosecond
+const glidePosEpsilon = 0.05
+const glideVelEpsilon = 2.0
 
 func rowHoverReveal(row ui.Element, hovered func() bool) func() bool {
 	return func() bool { return row.FocusVisible() || hovered() }
@@ -107,6 +109,49 @@ func (t *hoverGlideTarget) background(row ui.Element, p palette, playing, allowH
 	return hovered
 }
 
+type hoverGlideAxis struct {
+	pos, vel float64
+}
+
+func (a *hoverGlideAxis) set(v float32) {
+	a.pos = float64(v)
+	a.vel = 0
+}
+
+// step advances a critically damped spring analytically toward target, keeping
+// velocity across retargets so sweeping between rows never stalls or resets.
+func (a *hoverGlideAxis) step(target float32, omega, dt float64) bool {
+	t := float64(target)
+	d0 := a.pos - t
+	if math.Abs(d0) <= glidePosEpsilon && math.Abs(a.vel) <= glideVelEpsilon {
+		a.pos = t
+		a.vel = 0
+		return false
+	}
+	if dt > 0 {
+		e := math.Exp(-omega * dt)
+		c2 := a.vel + omega*d0
+		d := (d0 + c2*dt) * e
+		v := (a.vel - omega*c2*dt) * e
+		if math.Abs(d) <= glidePosEpsilon && math.Abs(v) <= glideVelEpsilon {
+			a.pos = t
+			a.vel = 0
+			return false
+		}
+		a.pos = t + d
+		a.vel = v
+	}
+	return true
+}
+
 func hoverGlide(ui.Element, s.Color, float32, time.Duration, float32, float32) *hoverGlideTarget {
+	return &hoverGlideTarget{}
+}
+
+// hoverGlideWith keeps hover instant while painting behind (e.g. sidebar selection) in container.
+func hoverGlideWith(container ui.Element, _ s.Color, _ float32, _ time.Duration, _, _ float32, behind func(p *ui.Painter, r ui.Rect)) *hoverGlideTarget {
+	if behind != nil {
+		container.Draw(behind)
+	}
 	return &hoverGlideTarget{}
 }

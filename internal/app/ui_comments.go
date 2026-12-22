@@ -172,7 +172,9 @@ func count(n int) string {
 }
 
 // commentsPane lists the hot comments and pages in the latest ones as they enter view.
-func (a *app) commentsPane(tr *qqmusic.Track) {
+// spriteTop is the cover's top edge in the pane, which the list pads its
+// content by so its first heading rests level with the cover.
+func (a *app) commentsPane(tr *qqmusic.Track, spriteTop func() float32) {
 	cs := a.commentsFor(tr)
 	type emptyState struct {
 		hasRows, loading bool
@@ -188,11 +190,13 @@ func (a *app) commentsPane(tr *qqmusic.Track) {
 	}, func(state emptyState) {
 		switch {
 		case state.hasRows:
-			a.commentList(cs)
+			a.commentList(cs, spriteTop)
 		case state.loading:
-			ui.Column().Style(style.Grow(1), style.Padding(4, 8, 0, 0), style.Gap(2)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Dynamic(func() style.Attr {
+				return style.Padding(spriteTop(), 8, 0, 0)
+			}), style.Gap(2)).Children(func() {
 				s := npShimmer()
-				s.text(13, 1.3).Style(style.Width(56), style.Margin(18, 12, 6, 12))
+				s.text(13, 1.3).Style(style.Width(56), style.Margin(0, 12, 6, 12))
 				commentSkeleton(s, 6)
 			})
 		default:
@@ -209,48 +213,63 @@ func (a *app) commentsPane(tr *qqmusic.Track) {
 	})
 }
 
-func (a *app) commentList(cs *commentState) {
+func (a *app) commentList(cs *commentState, spriteTop func() float32) {
 	now := ui.Current().Now()
 	if cs.scroll == nil {
 		cs.scroll = ui.NewScrollState()
 	}
 	commentID := func(cm qqmusic.Comment) int64 { return cm.ID }
 	row := func(cm qqmusic.Comment) { a.commentRow(&cm, now) }
-	ui.ScrollView().Key("comments").ScrollbarStyle(glassScrollbarStyle()).Style(style.Grow(1), style.Padding(4, 8, 48, 0)).TrackScroll(cs.scroll).Children(func() {
-		ui.Column().Style(style.Gap(2)).Children(func() {
-			ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return len(cs.hot) > 0 }, func() {
-				commentHeading(func() string { return "精彩评论" })
-				ui.For(func() []qqmusic.Comment { a.viewRevision(); a.commentsRevision(); return cs.hot }, commentID, row)
-			})
-			commentHeading(func() string { a.viewRevision(); a.commentsRevision(); return "最新评论 " + count(cs.total) })
-			ui.For(func() []qqmusic.Comment { a.viewRevision(); a.commentsRevision(); return cs.latest }, commentID, row)
-			ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return cs.loading }, func() { commentSkeleton(npShimmer(), 2) })
-			foot := ui.Row().Key("foot").Style(style.Height(56), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return cs.err != "" }, func() {
-					retry := ui.ButtonBase().Key("retry").Style(style.Padding(6, 14), style.Radius(999), style.Background(white.Alpha(0.1))).Label("重试")
-					retry.Children(func() {
-						ui.Text("加载失败，点按重试").Style(style.FontSize(12.5), style.TextColor(white.Alpha(0.7)))
-					})
-					retry.OnClick(a.commentAction(a.loadComments))
-				}, func() {
-					ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return !cs.loading && !cs.more }, func() {
-						ui.Text("没有更多评论了").Style(style.FontSize(12), style.TextColor(white.Alpha(0.35)))
+	a.npPaneEdges("comments", cs.scroll, func() ui.Element {
+		view := ui.ScrollView().Key("comments").ScrollbarStyle(glassScrollbarStyle()).Style(style.Grow(1), style.Dynamic(func() style.Attr {
+			return style.Padding(spriteTop(), 8, 48, 0)
+		})).TrackScroll(cs.scroll)
+		view.Children(func() {
+			hotShown := func() bool { a.viewRevision(); a.commentsRevision(); return len(cs.hot) > 0 }
+			ui.Column().Style(style.Gap(2)).Children(func() {
+				ui.Show(hotShown, func() {
+					commentHeading(func() string { return "精彩评论" }, func() float32 { return 0 })
+					ui.For(func() []qqmusic.Comment { a.viewRevision(); a.commentsRevision(); return cs.hot }, commentID, row)
+				})
+				commentHeading(func() string { a.viewRevision(); a.commentsRevision(); return "最新评论 " + count(cs.total) }, func() float32 {
+					if hotShown() {
+						return 18
+					}
+					return 0
+				})
+				ui.For(func() []qqmusic.Comment { a.viewRevision(); a.commentsRevision(); return cs.latest }, commentID, row)
+				ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return cs.loading }, func() { commentSkeleton(npShimmer(), 2) })
+				foot := ui.Row().Key("foot").Style(style.Height(56), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return cs.err != "" }, func() {
+						retry := ui.ButtonBase().Key("retry").Style(style.Padding(6, 14), style.Radius(999), style.Background(white.Alpha(0.1))).Label("重试")
+						retry.Children(func() {
+							ui.Text("加载失败，点按重试").Style(style.FontSize(12.5), style.TextColor(white.Alpha(0.7)))
+						})
+						retry.OnClick(a.commentAction(a.loadComments))
+					}, func() {
+						ui.Show(func() bool { a.viewRevision(); a.commentsRevision(); return !cs.loading && !cs.more }, func() {
+							ui.Text("没有更多评论了").Style(style.FontSize(12), style.TextColor(white.Alpha(0.35)))
+						})
 					})
 				})
-			})
-			shown := foot.InView(ui.InViewOptions{Margin: style.Pad(0, 0, 200, 0)})
-			ui.Watch(shown.Get, func(in, _ bool) {
-				if in && cs.more && !cs.loading && cs.err == "" {
-					a.loadComments()
-					a.refreshComments()
-				}
+				shown := foot.InView(ui.InViewOptions{Margin: style.Pad(0, 0, 200, 0)})
+				ui.Watch(shown.Get, func(in, _ bool) {
+					if in && cs.more && !cs.loading && cs.err == "" {
+						a.loadComments()
+						a.refreshComments()
+					}
+				})
 			})
 		})
+		return view
 	})
 }
 
-func commentHeading(title func() string) {
-	ui.Text(title).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(white.Alpha(0.55)), style.LetterSpacing(0.2), style.Padding(18, 12, 6, 12))
+// commentHeading is a section title; top is its top padding, 0 for the first
+// heading so it rests level with the cover.
+func commentHeading(title func() string, top func() float32) {
+	ui.Text(title).Style(style.FontSize(13), style.FontWeight(700), style.TextColor(white.Alpha(0.55)), style.LetterSpacing(0.2),
+		style.Dynamic(func() style.Attr { return style.Padding(top(), 12, 6, 12) }))
 }
 
 // commentRow is a comment: who wrote it, what, and what it replies to,

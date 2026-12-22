@@ -539,6 +539,47 @@ func TestMobileHomeSearchNavigation(t *testing.T) {
 	}
 }
 
+// Returning to the Search dock tab restores the last query, result tab and draft instead of resetting search.
+func TestMobileSearchTabRestoresSearch(t *testing.T) {
+	originalSuggest := searchSuggest
+	searchSuggest = func(context.Context, string) (qqmusic.Suggestions, error) { return qqmusic.Suggestions{}, nil }
+	t.Cleanup(func() { searchSuggest = originalSuggest })
+	a := mobileBrowseFixture(pageHome)
+	result := route{page: pageSearch, query: "MyGO", kind: qqmusic.SearchArtists}
+	a.searches[result] = &searchData{page: paged{loaded: true}}
+	tt := ui.NewTester(a.view, 390, 844)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	if err := tt.Click("搜索"); err != nil {
+		t.Fatalf("open search: %v", err)
+	}
+	a.search("MyGO")
+	tt.Advance(time.Second)
+	if err := tt.Click("歌手"); err != nil {
+		t.Fatalf("search results tab: %v", err)
+	}
+	tt.Advance(time.Second)
+	if a.route != result || a.searchDraft.Peek() != "MyGO" {
+		t.Fatalf("search tab left route %+v, draft %q", a.route, a.searchDraft.Peek())
+	}
+	if err := tt.Click("首页"); err != nil {
+		t.Fatalf("return home: %v", err)
+	}
+	if a.route.page != pageHome {
+		t.Fatalf("home tab left route %+v", a.route)
+	}
+	if err := tt.Click("搜索"); err != nil {
+		t.Fatalf("return to search: %v", err)
+	}
+	tt.Advance(time.Second)
+	if a.route != result || a.searchDraft.Peek() != "MyGO" || len(a.history) != 0 {
+		t.Fatalf("search tab reset: route %+v, draft %q, history %v", a.route, a.searchDraft.Peek(), a.history)
+	}
+	if a.searchBox.Focused() {
+		t.Fatal("returning to Search focused the search input")
+	}
+}
+
 // Tapping bottom dock tabs plays selection haptics as it switches root pages.
 func TestMobileDockHaptics(t *testing.T) {
 	original := mobileTabHaptic
@@ -1003,21 +1044,21 @@ func TestMobileSettingsBackdropSwitch(t *testing.T) {
 	a.route = route{page: pageSettings}
 	tt := ui.NewTester(a.view, 390, 800)
 	tt.Advance(time.Second)
-	if _, ok := tt.Find("动态背景"); !ok {
+	if _, ok := tt.Find("播放页动态背景"); !ok {
 		t.Fatal("missing backdrop setting")
 	}
-	if err := tt.Click("切换动态背景"); err != nil {
+	if err := tt.Click("切换播放页动态背景"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.settings.backdropStyle() != backdropFlow {
 		t.Fatalf("backdrop = %q after turning flow on", a.settings.backdropStyle())
 	}
-	if err := tt.Click("切换动态背景"); err != nil {
+	if err := tt.Click("切换播放页动态背景"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.settings.backdropStyle() != backdropFrosted {
+	if a.settings.backdropStyle() != backdropStill {
 		t.Fatalf("backdrop = %q after turning flow off", a.settings.backdropStyle())
 	}
 }

@@ -256,7 +256,7 @@ func TestQueueMeterRepaintsOnResume(t *testing.T) {
 	a.pl.TogglePlay()
 	var scroll *ui.ScrollState
 	at := -1
-	tt := ui.NewTester(func() { a.queueTracks(&scroll, &at, palette{glass: true}) }, 380, 300)
+	tt := ui.NewTester(func() { a.queueTracks(&scroll, &at, palette{glass: true}, nil) }, 380, 300)
 	defer tt.Close()
 	tt.Advance(time.Second)
 	pausedPaint := a.rowBars.last

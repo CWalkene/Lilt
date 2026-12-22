@@ -199,7 +199,7 @@ func TestQuietHoverQueueOverlayInstant(t *testing.T) {
 		c := ui.Current()
 		a.pal = paletteFor(c.Theme())
 		a.pal.hover = radixSage(false, 6)
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.queueTracks(&list, &lastAt, a.pal) })
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() { a.queueTracks(&list, &lastAt, a.pal, nil) })
 	}, 520, 420)
 	rest := tt.Image()
 	row, ok := tt.Find(tracks[2].Name)
@@ -230,7 +230,7 @@ func TestQuietHoverQueueInstant(t *testing.T) {
 	}
 	a.pl.Cue(tracks)
 	tt := ui.NewTester(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(radixSage(true, 1))).Children(func() { a.queuePane() })
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(radixSage(true, 1))).Children(func() { a.queuePane(func() float32 { return 0 }, func() bool { return true }) })
 	}, 520, 360)
 	tt.Advance(time.Second)
 	first, okFirst := tt.Find(tracks[4].Name)

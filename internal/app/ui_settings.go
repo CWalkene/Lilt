@@ -305,6 +305,18 @@ func (a *app) settingsContent(dark bool) {
 				a.redraw()
 			})
 		})
+		row("播放页动态背景", "播放时会增加耗电", func() {
+			flow := s.backdropStyle() == backdropFlow
+			settingSwitch(&flow).Key("backdrop-flow").Label("切换播放页动态背景").OnChange(func() {
+				if flow {
+					s.setBackdropStyle(backdropFlow)
+				} else {
+					s.setBackdropStyle(backdropStill)
+				}
+				s.save()
+				a.redraw()
+			})
+		})
 	})
 
 	group("歌词", func() {
@@ -444,29 +456,6 @@ func (a *app) settingsContent(dark bool) {
 		})
 	})
 
-	group("实验性功能", func() {
-		row("动态背景", "播放时会增加耗电", func() {
-			style := s.backdropStyle()
-			chosen := backdropStyles[0].label
-			labels := make([]string, len(backdropStyles))
-			for i, option := range backdropStyles {
-				labels[i] = option.label
-				if option.id == style {
-					chosen = option.label
-				}
-			}
-			settingSelect(&chosen, labels).Key("backdrop-style").Label("选择动态背景").OnChange(func() {
-				for _, option := range backdropStyles {
-					if option.label == chosen {
-						s.setBackdropStyle(option.id)
-					}
-				}
-				s.save()
-				a.redraw()
-			})
-		})
-	})
-
 	group("关于与更新", func() {
 		ui.DynamicOn(func() string {
 			a.viewRevision()
@@ -496,7 +485,7 @@ func (a *app) settingsContent(dark bool) {
 			})
 		})
 		row("问题反馈", "", func() {
-			settingButton("打开").Key("feedback").Label("打开问题反馈").OnClick(func() {
+			settingLinkButton("GitHub").Key("feedback").Label("打开问题反馈").OnClick(func() {
 				c.OpenURL("https://github.com/Amamiya23/Lilt/issues")
 			})
 		})

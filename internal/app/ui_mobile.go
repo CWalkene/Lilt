@@ -112,13 +112,8 @@ func (a *app) mobileView() {
 		}
 		return a.settings.backdropStyle()
 	}, func(style, _ string) {
-		switch style {
-		case "":
-			return
-		case backdropFlow:
+		if style == backdropStill || style == backdropFlow {
 			go flowShader()
-		default:
-			go mobileBackdropShader()
 		}
 	})
 	ui.Show(func() bool {
@@ -529,6 +524,10 @@ func (a *app) mobileNav(morph *ui.Animated, liquid bool) {
 			if focus && i < len(buttons) {
 				buttons[i].Focus()
 			}
+			if mobileTabs[i].page == pageSearch {
+				a.openSearch()
+				return
+			}
 			a.switchRoot(route{page: mobileTabs[i].page})
 		}
 		track := ui.Row().Role(ui.RoleTabList).Label("底部导航").FocusGroup(ui.Horizontal).Style(s.Width(func() s.Length { return s.Px(buttonWidth() * float32(len(mobileTabs))) }), s.Height(s.Fill), s.Align(s.Stretch))
@@ -574,7 +573,7 @@ func (a *app) mobileNav(morph *ui.Animated, liquid bool) {
 			}
 			rest := ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Width(func() s.Length { return s.Px(buttonWidth()) }), s.Radius(22), s.BorderWidth(0), ui.LivePose(lensPose), ui.LiveOpacity(restOpacity))
 			if liquid {
-				rest.Material(glass.Glass{Tint: mobileDockRestTint(p.dark)})
+				rest.Material(glass.Glass{Tint: greenGlassTint(p.dark)})
 			} else {
 				rest.Style(s.Background(pill))
 			}
