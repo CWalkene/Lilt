@@ -91,7 +91,10 @@ func (a *app) radioFeed(name string) func(got func([]qqmusic.Track)) {
 				}
 				tracks = playable(more)
 			}
-			a.post(func() { got(tracks) })
+			a.post(func() {
+				allowed, _ := a.filterPlayable(tracks)
+				got(allowed)
+			})
 		}()
 	}
 }
@@ -199,12 +202,15 @@ func (a *app) startHeartMode() {
 				a.toast = "心动模式暂时无法开启，请稍后再试"
 				return
 			}
-			more = playable(more)
+			more, _ = a.filterPlayable(more)
 			if fromPlaying && a.pl.Current() != nil && a.pl.Current().ID == seed.ID {
 				a.pl.RadioFrom(heartRadio, more, a.radioFeed(heartRadio))
 				return
 			}
-			a.pl.PlayRadio(heartRadio, append([]qqmusic.Track{*seed}, more...), a.radioFeed(heartRadio))
+			if a.canPlay(seed) {
+				more = append([]qqmusic.Track{*seed}, more...)
+			}
+			a.pl.PlayRadio(heartRadio, more, a.radioFeed(heartRadio))
 		})
 	}()
 }
@@ -270,6 +276,9 @@ func (a *app) fmCard() {
 	ui.Box().Key("fm-card").Style(style.Height(320), style.Radius(24), style.Background(radixSage(true, 3)), style.TextColor(white),
 		style.Dynamic(func() style.Attr {
 			a.viewRevision()
+			if !a.pal.dark {
+				return style.Shadow(style.BoxShadow{Y: 8, Blur: 18, Spread: -6, Color: radixInk.Alpha(0.14)})
+			}
 			return style.Shadow(style.BoxShadow{Y: 18, Blur: 44, Spread: -16, Color: a.pal.cardShade})
 		})).Children(func() {
 		ui.Box().Style(full, style.Radius(24), ui.GradientFill(ui.LinearGradient{

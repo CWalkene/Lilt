@@ -273,23 +273,23 @@ func shelfTitleWithoutQuotes(title string) string {
 	return shelfCornerQuotes.Replace(title)
 }
 
-func shelfHasPlayable(shelf *qqmusic.SongShelf) bool {
-	return len(shelf.Tracks) > 0 && shelf.Tracks[firstPlayable(shelf.Tracks)].Playable()
+func (a *app) shelfHasPlayable(shelf *qqmusic.SongShelf) bool {
+	return a.firstPlayable(shelf.Tracks) >= 0
 }
 
 func (a *app) playSongShelf(shelf *qqmusic.SongShelf) {
-	if !shelfHasPlayable(shelf) {
+	if !a.shelfHasPlayable(shelf) {
 		return
 	}
 	if a.pl.Shuffle() {
 		a.pl.ToggleShuffle()
 	}
-	a.pl.PlayQueue(shelf.Tracks, firstPlayable(shelf.Tracks))
+	a.pl.PlayQueue(shelf.Tracks, 0)
 }
 
 func (a *app) playShelfSong(shelf *qqmusic.SongShelf, i int) {
 	tr := &shelf.Tracks[i]
-	if !tr.Playable() {
+	if !a.canPlay(tr) {
 		return
 	}
 	if cur := a.pl.Current(); cur != nil && cur.ID == tr.ID {
@@ -308,14 +308,14 @@ func (a *app) songShelfRow(shelf *qqmusic.SongShelf, i int, allowHover func() bo
 	hovered := (*hoverGlideTarget)(nil).background(row, p, func() bool { return current }, allowHover)
 	row.Children(func() {
 		b := ui.ButtonBase().Key("song").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(10), style.Align(style.Center)).Label(tr.Name).
-			Disabled(!tr.Playable()).OnClick(func() { a.playShelfSong(shelf, i) })
+			Disabled(!a.canPlay(tr)).OnClick(func() { a.playShelfSong(shelf, i) })
 		revealed := rowHoverReveal(b, hovered)
-		if !tr.Playable() {
+		if !a.canPlay(tr) {
 			b.Style(ui.LiveOpacity(0.42))
 		}
 		b.Children(func() {
 			coverSlot := ui.Box().Style(style.Width(48), style.Height(48)).Style(style.Radius(6))
-			overlayAlpha := ui.AnimateTo(func() float32 { return b2f(current || (revealed() && tr.Playable())) },
+			overlayAlpha := ui.AnimateTo(func() float32 { return b2f(current || (revealed() && a.canPlay(tr))) },
 				ui.Animation{Duration: rowHoverFadeDuration})
 			coverSlot.Children(func() {
 				a.coverFill(tr.Album.PicURL, 120, 6)
@@ -350,9 +350,14 @@ func (a *app) songShelfPage() {
 		ui.Column().Style(style.Padding(0, 12, 26, 12), style.Gap(8)).Children(func() {
 			songShelfTitle(shelf.Title).Style(style.FontSize(28), style.FontWeight(700), style.LetterSpacing(-0.6), style.MaxLines(3), style.LineHeight(1.25))
 			ui.Textf("%d 首歌曲", len(shelf.Tracks)).Style(style.FontSize(13), style.TextColor(a.pal.muted))
-			pillButton(iconPlay, "播放全部", a.pal.accent, a.pal.onAccent).
-				Style(style.AlignSelf(style.Start), style.Margin(8, 0, 0, 0)).Label("播放全部：" + shelf.Title).Disabled(!shelfHasPlayable(shelf)).
-				OnClick(func() { a.playSongShelf(shelf) })
+			ui.Row().Style(style.Gap(10), style.Margin(8, 0, 0, 0), style.Align(style.Center)).Children(func() {
+				pillButton(iconPlay, "播放全部", a.pal.accent, a.pal.onAccent).
+					Label("播放全部：" + shelf.Title).Disabled(!a.shelfHasPlayable(shelf)).
+					OnClick(func() { a.playSongShelf(shelf) })
+				if !a.mobile {
+					a.batchSelectButton(shelf.Tracks)
+				}
+			})
 		})
 	})
 }

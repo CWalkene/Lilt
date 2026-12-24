@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"hash/fnv"
 	"runtime"
 	"time"
@@ -93,6 +92,8 @@ func (a *app) mainView() {
 				})
 				ui.DynamicOn(dark, func(bool) {
 					a.pageTop()
+					a.selectionTopBar()
+					a.selectionActionBar()
 					a.playerBar()
 				})
 			})
@@ -104,6 +105,7 @@ func (a *app) mainView() {
 		a.signOutDialog()
 		a.playlistNameDialog()
 		a.deletePlaylistDialog()
+		a.batchConfirmDialog()
 	})
 	ui.Watch(a.viewRevision, func(_, _ uint64) {
 		if a.toast != "" {
@@ -143,7 +145,24 @@ func (a *app) shortcuts() {
 			a.pl.TogglePlay()
 		}
 	})
+	ui.Shortcut(ui.Cmd, ui.KeyA, guard(func() {
+		if !a.login.open && !a.signOutOpen && !a.naming.open && !a.deleting.open &&
+			!a.selectionConfirmOpen() && !a.nowPlaying && !a.queueOpen &&
+			!a.searchBox.Focused() && !a.settingsPane.FocusWithin() &&
+			!a.lyricsSizeOpen && !a.lyricsSizeTrigger.Focused() &&
+			a.isCurrentListSelectable() {
+			a.selectAllCurrent()
+		}
+	}))
 	ui.Shortcut(0, ui.KeyEscape, guard(func() {
+		if a.selectionConfirmOpen() {
+			a.closeBatchConfirm()
+			return
+		}
+		if a.selectionActivePeek() {
+			a.exitSelection()
+			return
+		}
 		if !a.nowPlaying && a.searchBox.Focused() {
 			if a.route.page == pageSearch {
 				a.query = a.route.query
@@ -208,6 +227,9 @@ func (a *app) root() route {
 // from the scroll positions of the pages that displayed them.
 func (a *app) switchRoot(r route) {
 	a.nowPlaying, a.queueOpen = false, false
+	if a.mobile {
+		a.mobileSuggestReset()
+	}
 	if len(a.history) == 0 && a.route == r {
 		a.refreshView()
 		return
@@ -235,6 +257,9 @@ func (a *app) open(r route) {
 // show shows the page of r.
 func (a *app) show(r route) {
 	a.queueOpen = false
+	if a.route.page != r.page || a.route.id != r.id || a.route.tab != r.tab || a.route.kind != r.kind || a.route.query != r.query {
+		a.clearSelection()
+	}
 	if a.route.page == pageSquare && r.page != pageSquare {
 		a.square.tagsOpen = false
 	}
@@ -249,12 +274,18 @@ func (a *app) show(r route) {
 	}
 	a.route = r
 	if r.page == pageSearch {
-		a.query, a.searched = r.query, r
-	} else {
+		a.searched = r
+		if !a.mobile || !a.mobileRestoreSuggestionDraft() {
+			a.query = r.query
+			if a.searchDraft != nil {
+				a.searchDraft.Set(a.query)
+			}
+		}
+	} else if !a.mobile {
 		a.query = ""
-	}
-	if a.searchDraft != nil {
-		a.searchDraft.Set(a.query)
+		if a.searchDraft != nil {
+			a.searchDraft.Set("")
+		}
 	}
 	a.prunePageStates()
 	if enteringHome {
@@ -321,9 +352,8 @@ func (a *app) popPage() {
 }
 
 type sidebarNavKey struct {
-	mineDigest     uint64
-	savedDigest    uint64
-	activeDownload int
+	mineDigest  uint64
+	savedDigest uint64
 }
 
 func playlistListDigest(lists []qqmusic.Playlist) uint64 {
@@ -351,11 +381,9 @@ func playlistListDigest(lists []qqmusic.Playlist) uint64 {
 
 func (a *app) sidebarNavKey() sidebarNavKey {
 	a.viewRevision()
-	_, active, _ := a.downloadCounts()
 	return sidebarNavKey{
-		mineDigest:     playlistListDigest(a.mine),
-		savedDigest:    playlistListDigest(a.saved),
-		activeDownload: active,
+		mineDigest:  playlistListDigest(a.mine),
+		savedDigest: playlistListDigest(a.saved),
 	}
 }
 
@@ -397,12 +425,7 @@ func (a *app) sidebar() {
 				a.navItem(iconRadio, iconRadioActive, "电台", route{page: pageFM}, allowHover, navGlide, navPick)
 				a.navItem(iconCharts, iconChartsActive, "排行榜", route{page: pageCharts}, allowHover, navGlide, navPick)
 				a.navItem(iconRecent, iconRecentActive, "最近播放", route{page: pageRecent}, allowHover, navGlide, navPick)
-				_, activeDownloads, _ := a.downloadCounts()
-				localLabel := "本地与下载"
-				if activeDownloads > 0 {
-					localLabel = fmt.Sprintf("本地与下载 (%d)", activeDownloads)
-				}
-				a.navItem(iconDownload, iconDownloadActive, localLabel, route{page: pageLocal}, allowHover, navGlide, navPick)
+				a.navItem(iconDownload, iconDownloadActive, "本地与下载", route{page: pageLocal}, allowHover, navGlide, navPick)
 				a.navItem(iconPurchased, iconPurchasedActive, "已购音乐", route{page: pagePurchased, tab: purchasedAlbums}, allowHover, navGlide, navPick)
 				a.myPlaylists("我的歌单", a.mine, true, &a.mineCollapsed, allowHover, navGlide, navPick)
 				a.myPlaylists("收藏的歌单", a.saved, false, &a.savedCollapsed, allowHover, navGlide, navPick)
@@ -453,7 +476,27 @@ func (a *app) navItem(icon, activeIcon *ui.SVG, label string, r route, allowHove
 			}
 			return resting
 		}))
-		ui.Text(label).Style(s.FontSize(13.5), s.FontWeight(500), s.SingleLine(true))
+		ui.Text(label).Style(s.FontSize(13.5), s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(0))
+		if r.page == pageLocal {
+			ui.DynamicOn(func() int {
+				a.downloadRevision()
+				if a.downloads == nil {
+					return 0
+				}
+				return a.downloads.TaskCount()
+			}, func(count int) {
+				if count <= 0 {
+					return
+				}
+				ui.Box().Key("download-badge").Style(
+					s.MinWidth(18), s.Height(18), s.Padding(0, 5), s.Radius(999),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Background(p.accent.Alpha(0.14)),
+				).Children(func() {
+					ui.Textf("%d", count).Style(s.FontSize(10.5), s.FontWeight(700), s.FontFeatures("tnum"), s.TextColor(p.accent))
+				})
+			})
+		}
 	})
 	b.OnClick(a.action(func() {
 		if r.page == pageSearch {
@@ -461,6 +504,16 @@ func (a *app) navItem(icon, activeIcon *ui.SVG, label string, r route, allowHove
 			ui.Current().Post(func() { a.searchBox.Focus() })
 		} else if r.page == pageSettings {
 			a.openSettings()
+		} else if r.page == pageLocal && a.downloads != nil && a.downloads.HasTasks() {
+			if a.root().page == pageLocal && a.route.page == pageLocal {
+				if a.route.tab != localDownloading {
+					a.clearSelection()
+					a.route.tab = localDownloading
+					a.refreshView()
+				}
+				return
+			}
+			a.switchRoot(route{page: pageLocal, tab: localDownloading})
 		} else {
 			a.switchRoot(r)
 		}
@@ -807,13 +860,4 @@ func beijingMidnight(now time.Time) time.Time {
 
 func dailyRenewed(loaded, now time.Time) bool {
 	return loaded.Before(beijingMidnight(now))
-}
-
-func firstPlayable(tracks []qqmusic.Track) int {
-	for i := range tracks {
-		if tracks[i].Playable() {
-			return i
-		}
-	}
-	return 0
 }

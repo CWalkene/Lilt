@@ -82,6 +82,19 @@ func (a *app) searchDesktopHeader() {
 					b.Children(func() { ui.Text(tab.label).Style(s.FontSize(14), s.FontWeight(600)) })
 					b.OnClick(a.action(func() { a.searchTab(tab.kind) }))
 				}
+				if key.kind == qqmusic.SearchSongs || key.kind == searchMine {
+					ui.Spacer()
+					ui.DynamicOn(func() int {
+						a.viewRevision()
+						d := a.searches[a.route]
+						if d == nil {
+							return 0
+						}
+						return len(d.displaySongs())
+					}, func(count int) {
+						a.batchSelectButton(a.currentSelectableTracks()).Disabled(count == 0)
+					})
+				}
 			})
 		})
 		ui.Box().Style(s.Height(1), s.Background(p.hairline), ui.LiveOpacity(edgeShown(a.topEdge)))
@@ -388,11 +401,11 @@ func (a *app) entityStrip(e searchEntity) {
 
 func (a *app) playEntity(r route) {
 	if ar := a.artists[r.id]; r.page == pageArtist && ar != nil && ar.profile != nil && len(ar.profile.Songs) > 0 {
-		a.pl.PlayQueue(ar.profile.Songs, firstPlayable(ar.profile.Songs))
+		a.pl.PlayQueue(ar.profile.Songs, 0)
 		return
 	}
 	if al := a.albums[r.id]; r.page == pageAlbum && al != nil && al.album != nil && len(al.album.Songs) > 0 {
-		a.pl.PlayQueue(al.album.Songs, firstPlayable(al.album.Songs))
+		a.pl.PlayQueue(al.album.Songs, 0)
 		return
 	}
 	artist, album := artistDetail, albumDetail
@@ -414,7 +427,7 @@ func (a *app) playEntity(r route) {
 				a.toast = "暂无可播放的歌曲"
 				return
 			}
-			a.pl.PlayQueue(tracks, firstPlayable(tracks))
+			a.pl.PlayQueue(tracks, 0)
 		})
 	}()
 }

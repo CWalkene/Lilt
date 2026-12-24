@@ -103,6 +103,7 @@ func (a *app) mobileView() {
 	a.songSheet = ui.NewSignal[*qqmusic.Track](nil)
 	a.playlistSheet = ui.NewSignal[*mobilePlaylistSheetItem](nil)
 	a.mobileClearSheet = ui.NewSignal(mobileClearNone)
+	a.mobileBatchPlSheet = ui.NewSignal(false)
 	mode := ui.NewSignal(0)
 	ui.Watch(a.mobileSystemBarStyle, func(style, _ mygo.BarStyle) { setSystemBarStyle(style) })
 	ui.Watch(func() string {
@@ -118,9 +119,25 @@ func (a *app) mobileView() {
 	})
 	ui.Show(func() bool {
 		a.viewRevision()
-		return a.npOpenTarget() || len(a.history) > 0 || a.route.page == pageSearch && a.route.query != ""
+		return a.selectionActive() || a.npOpenTarget() || len(a.history) > 0 || a.route.page == pageSearch && (a.route.query != "" || a.mobileSearchActive())
 	}, func() {
 		ui.Shortcut(0, ui.KeyBack, func() {
+			if a.selectionConfirmOpen() {
+				a.closeBatchConfirm()
+				return
+			}
+			if a.mobileBatchPlSheet != nil && a.mobileBatchPlSheet.Peek() {
+				a.mobileBatchPlSheet.Set(false)
+				return
+			}
+			if a.selectionActivePeek() {
+				a.exitSelection()
+				return
+			}
+			if a.mobileSearchActive() {
+				a.mobileCancelSearch()
+				return
+			}
 			if a.nowPlaying || len(a.history) > 0 {
 				a.back()
 			} else {
@@ -136,7 +153,13 @@ func (a *app) mobileView() {
 			a.mobilePageShell().Children(func() {
 				ui.DynamicOn(func() bool { a.viewRevision(); return a.route.page == pageSearch }, func(search bool) {
 					if search {
-						a.mobileSearchField()
+						ui.DynamicOn(a.selectionActive, func(selecting bool) {
+							if selecting {
+								a.mobileSelectionTopBar(false)
+								return
+							}
+							a.mobileSearchField()
+						})
 					}
 				})
 				ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip)).Children(func() {
@@ -182,7 +205,13 @@ func (a *app) mobileView() {
 					})
 				})
 			})
-			ui.DynamicOn(func() bool { a.viewRevision(); return a.pal.dark }, func(bool) { a.mobileDock(mode) })
+			ui.Show(func() bool {
+				a.viewRevision()
+				return !a.mobileHideDock()
+			}, func() {
+				ui.DynamicOn(func() bool { a.viewRevision(); return a.pal.dark }, func(bool) { a.mobileDock(mode) })
+			})
+			ui.DynamicOn(func() bool { a.viewRevision(); return a.pal.dark }, func(bool) { a.mobileSelectionActionBar() })
 		})
 	})
 	ui.Show(func() bool { return a.npOpenTarget() || reveal.Get() > 0 }, func() {
@@ -191,6 +220,8 @@ func (a *app) mobileView() {
 	a.mobileSongSheet()
 	a.mobilePlaylistSheet()
 	a.mobileClearConfirmationSheet()
+	a.mobileBatchPlaylistSheet()
+	a.mobileBatchConfirmSheet()
 	ui.DynamicOn(func() bool { a.viewRevision(); return a.pal.dark }, func(bool) {
 		a.mobileUpdateSheet()
 		a.loginDialog()
@@ -253,14 +284,20 @@ func (a *app) mobilePageShell() ui.Element {
 func (a *app) mobileTitle() {
 	safe := ui.Current().SafeArea()
 	if mobileCollectionHeroPage(a.route.page) {
-		ui.Column().PassThrough(true).Style(
-			s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
-			s.Dynamic(func() s.Attr { return s.Padding(safe.Get().Top, 0, 0, 0) }),
-		).Children(func() {
-			ui.Row().PassThrough(true).Style(s.Align(s.Center), s.Height(50), s.Padding(0, 6)).Children(func() {
-				a.mobileHeaderAction(iconBack, "返回", a.back)
-				ui.Spacer()
-				a.mobileCollectionTopAction()
+		ui.DynamicOn(a.selectionActive, func(selecting bool) {
+			if selecting {
+				a.mobileSelectionTopBar(true)
+				return
+			}
+			ui.Column().PassThrough(true).Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
+				s.Dynamic(func() s.Attr { return s.Padding(safe.Get().Top, 0, 0, 0) }),
+			).Children(func() {
+				ui.Row().PassThrough(true).Style(s.Align(s.Center), s.Height(50), s.Padding(0, 6)).Children(func() {
+					a.mobileHeaderAction(iconBack, "返回", a.back)
+					ui.Spacer()
+					a.mobileCollectionTopAction()
+				})
 			})
 		})
 		return
@@ -269,13 +306,19 @@ func (a *app) mobileTitle() {
 	if a.route.page == pagePlaylist && a.isLikedPlaylist(a.route.id) {
 		title = "我喜欢"
 	}
-	ui.Column().Style(s.Dynamic(func() s.Attr { return s.Padding(safe.Get().Top, 0, 0, 0) })).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Height(50), s.Padding(0, 6)).Children(func() {
-			iconButton(iconBack, 21, a.pal.text, "返回").Style(s.Width(44), s.Height(44)).OnClick(a.back)
-			ui.Text(title).Style(s.Grow(1), s.TextAlign(s.Center), s.FontSize(17), s.FontWeight(700))
-			if !a.mobileTitleTrailing() {
-				ui.Box().Style(s.Width(44))
-			}
+	ui.DynamicOn(a.selectionActive, func(selecting bool) {
+		if selecting {
+			a.mobileSelectionTopBar(false)
+			return
+		}
+		ui.Column().Style(s.Dynamic(func() s.Attr { return s.Padding(safe.Get().Top, 0, 0, 0) })).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Height(50), s.Padding(0, 6)).Children(func() {
+				iconButton(iconBack, 21, a.pal.text, "返回").Style(s.Width(44), s.Height(44)).OnClick(a.back)
+				ui.Text(title).Style(s.Grow(1), s.TextAlign(s.Center), s.FontSize(17), s.FontWeight(700))
+				if !a.mobileTitleTrailing() {
+					ui.Box().Style(s.Width(44))
+				}
+			})
 		})
 	})
 }
@@ -305,6 +348,9 @@ func (a *app) mobileListInset() float32 {
 
 func (a *app) mobileToastInsets(npOpen bool) (left, bottom float32) {
 	if !npOpen {
+		if a.selectionActivePeek() {
+			return 0, a.mobileSelectionBottomInset()
+		}
 		return 0, a.mobileBottomInset()
 	}
 	return 0, 80
@@ -314,12 +360,32 @@ func (a *app) mobileDialogBack(panel ui.Element, close func()) {
 	panel.OverlayShortcut(0, ui.KeyBack, close)
 }
 
+// mobileFloatingCardStyle styles an elevated mobile card: pure white with a
+// gossamer rim and diffuse shadow on the light canvas, and a raised sage
+// surface in dark mode.
+func mobileFloatingCardStyle(dark bool, radius float32) s.Attr {
+	if dark {
+		return s.Of(
+			s.Radius(radius),
+			s.Background(radixSage(true, 2)),
+			s.BorderWidth(1), s.BorderColor(white.Alpha(0.08)),
+			s.Shadow(s.BoxShadow{Y: 6, Blur: 22, Spread: -6, Color: radixInk.Alpha(0.24)}),
+		)
+	}
+	return s.Of(
+		s.Radius(radius),
+		s.Background(radixPaper),
+		s.BorderWidth(1), s.BorderColor(radixInk.Alpha(0.055)),
+		s.Shadow(s.BoxShadow{Y: 4, Blur: 20, Spread: -4, Color: radixInk.Alpha(0.058)}),
+	)
+}
+
 // mobileHeaderAction is the circular elevated button at the right of a root
 // mobile header, shared by Library's settings and collection headers.
 func (a *app) mobileHeaderAction(icon *ui.SVG, label string, onClick func(), tint ...s.Color) ui.Element {
 	p := a.pal
-	fill, rim := radixPaper.Alpha(0.94), radixSage(false, 5)
-	shadow := s.BoxShadow{Y: 3, Blur: 10, Spread: -3, Color: radixInk.Alpha(0.10)}
+	fill, rim := radixPaper.Alpha(0.94), radixInk.Alpha(0.06)
+	shadow := s.BoxShadow{Y: 3, Blur: 12, Spread: -3, Color: radixInk.Alpha(0.08)}
 	if p.dark {
 		fill, rim = radixSage(true, 3).Alpha(0.92), white.Alpha(0.14)
 		shadow = s.BoxShadow{Y: 4, Blur: 12, Spread: -3, Color: radixInk.Alpha(0.28)}
@@ -370,6 +436,9 @@ func (a *app) mobileTitleTrailing() bool {
 		})
 		return true
 	case pageLocal:
+		if a.route.tab == localDownloading {
+			return false
+		}
 		rows, _ := a.localTrackData(a.route.tab)
 		if len(rows) == 0 {
 			return false
@@ -619,17 +688,36 @@ func (a *app) mobileNav(morph *ui.Animated, liquid bool) {
 				button.OnClick(func() {
 					choose(i, false)
 				}).Children(func() {
-					icon := ui.Icon(func() *ui.SVG {
-						if focused() {
-							return tab.activeIcon
+					renderIcon := func() {
+						icon := ui.Icon(func() *ui.SVG {
+							if focused() {
+								return tab.activeIcon
+							}
+							return tab.icon
+						}).Style(s.Width(21), s.Height(21))
+						if liquid {
+							icon.Style(ui.LivePose(func() s.Transform {
+								return s.Transform{Scale: 1 + mobileDockIconPress*iconPress[i].Get()}
+							}))
 						}
-						return tab.icon
-					}).Style(s.Width(21), s.Height(21))
-					if liquid {
-						icon.Style(ui.LivePose(func() s.Transform {
-							return s.Transform{Scale: 1 + mobileDockIconPress*iconPress[i].Get()}
-						}))
 					}
+					if tab.page == pageLibrary {
+						ui.Box().Style(s.Width(21), s.Height(21), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							renderIcon()
+							ui.Show(func() bool {
+								a.downloadRevision()
+								return a.downloads != nil && a.downloads.ActiveTaskCount() > 0
+							}, func() {
+								ui.Box().IgnoreInput(true).Style(
+									s.Position(s.Absolute), s.Top(-2), s.Right(-3),
+									s.Width(7), s.Height(7), s.Radius(999),
+									s.Background(radixGreen(p.dark, 9)),
+								)
+							})
+						})
+						return
+					}
+					renderIcon()
 				})
 				buttons[i] = button
 			}
@@ -856,6 +944,13 @@ func (a *app) mobileSearchRoute(r route) {
 	}
 }
 
+// mobileJumpToPlaylistTrack opens a playlist at one of its songs while keeping
+// the search page in history, so Back returns there.
+func (a *app) mobileJumpToPlaylistTrack(playlistID, trackID int64) {
+	a.trackLocate = &trackLocateTarget{playlistID: playlistID, trackID: trackID}
+	a.open(route{page: pagePlaylist, id: playlistID})
+}
+
 func (a *app) mobileSearchHistoryBottom() float32 {
 	return a.mobileBottomInset()
 }
@@ -870,30 +965,99 @@ func (a *app) mobileSearchField() {
 		a.searchDraft = ui.NewSignal(a.query)
 	}
 	draft := a.searchDraft
-	ui.Row().Style(s.Dynamic(func() s.Attr { return s.Margin(10+safe.Get().Top, 16, 10, 16) }), s.Height(46), s.Align(s.Center), s.Gap(8)).Children(func() {
-		field := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 6, 0, 16), s.Height(46), s.Align(s.Center), s.Gap(10), s.Radius(24), s.Background(func() s.Color { a.viewRevision(); return radixSage(a.pal.dark, 3) }))
-		field.Children(func() {
-			ui.Icon(iconSearch).Style(s.Width(17), s.Height(17))
-			input := ui.TextInputBase(draft).Placeholder("搜索").ReturnKey(ui.ReturnSearch)
-			input.Style(s.Grow(1), s.MinWidth(0), s.Height(44), s.FontSize(16))
-			input.OnSubmit(a.action(func() { field.Focus(); a.search(draft.Peek()) }))
-			ui.Show(func() bool { return draft.Get() != "" }, func() {
-				ui.ButtonBase().Label("清空搜索").Style(
-					s.Width(44), s.Height(44), s.NoShrink(true), s.Radius(999),
-					s.Align(s.Center), s.Justify(s.Center), s.Background(s.Transparent),
-					s.Pressed(s.Opacity(.72), s.Scale(.92)),
-					ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
-				).OnClick(func() { a.show(route{page: pageSearch}); input.Focus() }).Children(func() {
-					ui.Box().Style(
-						s.Width(28), s.Height(28), s.Radius(999),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(func() s.Color { a.viewRevision(); return radixSage(a.pal.dark, 5) }),
-					).Children(func() {
-						ui.Icon(iconX).Style(
-							s.Width(14), s.Height(14),
-							s.TextColor(func() s.Color { a.viewRevision(); return radixSage(a.pal.dark, 11) }),
-						)
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		// Sibling focus target outside the field so submitting, cancelling or
+		// scrolling suggestions blurs the input and closes the soft keyboard.
+		ui.Box().Focusable().FocusRing(false).Ref(&a.searchFocus).Style(s.Width(0), s.Height(0))
+		ui.Row().Style(
+			s.Dynamic(func() s.Attr { return s.Margin(10+safe.Get().Top, 16, 6, 16) }),
+			s.Height(44), s.Align(s.Center), s.Gap(10),
+		).Children(func() {
+			field := ui.Row().Style(
+				s.Grow(1), s.MinWidth(0), s.Padding(0, 4, 0, 14), s.Height(44), s.Align(s.Center), s.Gap(8), s.Radius(22),
+				s.BorderWidth(1),
+				s.Background(func() s.Color {
+					a.viewRevision()
+					if a.mobileSuggest.focused {
+						if a.pal.dark {
+							return radixSage(true, 3)
+						}
+						return radixPaper
+					}
+					if a.pal.dark {
+						return radixPaper.Alpha(0.06)
+					}
+					return a.pal.hover
+				}),
+				s.BorderColor(func() s.Color {
+					a.viewRevision()
+					if a.mobileSuggest.focused {
+						return a.pal.accent.Alpha(0.45)
+					}
+					if a.pal.dark {
+						return radixPaper.Alpha(0.08)
+					}
+					return radixInk.Alpha(0.05)
+				}),
+				ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 140 * time.Millisecond}, Colors: true}),
+			)
+			field.Children(func() {
+				ui.Icon(iconSearch).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(func() s.Color {
+					a.viewRevision()
+					if a.mobileSuggest.focused {
+						return radixGreen(a.pal.dark, 11)
+					}
+					return a.pal.muted
+				}))
+				input := ui.TextInputBase(draft).Placeholder("搜索").ReturnKey(ui.ReturnSearch)
+				// Undo can restore the draft without firing the input's OnChange.
+				ui.Watch(draft.Get, func(q, _ string) {
+					a.query = q
+					a.mobileSuggestChanged(q)
+				})
+				input.OnFocus(func(on bool) { a.mobileSuggestFocus(on) })
+				input.OnTextKey(a.mobileSuggestKey)
+				input.OnSubmit(a.action(func() { a.mobileSearchSubmit(input) }))
+				a.searchInput = input
+				input.Key("search").Ref(&a.searchBox).Label("搜索输入框").Style(s.Grow(1), s.MinWidth(0), s.Height(42), s.FontSize(15.5))
+				ui.Show(func() bool { return draft.Get() != "" }, func() {
+					ui.ButtonBase().Label("清空搜索").KeepFocus().FocusRing(false).Style(
+						s.Width(40), s.Height(40), s.NoShrink(true), s.Radius(999),
+						s.Align(s.Center), s.Justify(s.Center), s.Background(s.Transparent),
+						s.Pressed(s.Opacity(.72), s.Scale(.92)),
+						ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
+					).OnClick(a.action(func() { a.mobileClearSearch(input) })).Children(func() {
+						ui.Box().Style(
+							s.Width(20), s.Height(20), s.Radius(999),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(func() s.Color { a.viewRevision(); return radixSage(a.pal.dark, 6) }),
+						).Children(func() {
+							ui.Icon(iconX).Style(
+								s.Width(11), s.Height(11),
+								s.TextColor(func() s.Color { a.viewRevision(); return radixSage(a.pal.dark, 11) }),
+							)
+						})
 					})
+				})
+				ui.OnCleanup(func() {
+					a.mobileSuggestLeave()
+					a.dismissSuggestions()
+				})
+			})
+			ui.Show(func() bool {
+				a.viewRevision()
+				return a.mobileSearchActive()
+			}, func() {
+				ui.ButtonBase().Label("取消").FocusRing(false).Style(
+					s.Height(44), s.Padding(0, 4), s.NoShrink(true),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Pressed(s.Opacity(.55)),
+					ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true}),
+				).OnClick(a.action(a.mobileCancelSearch)).Children(func() {
+					ui.Text("取消").Style(
+						s.FontSize(15), s.FontWeight(500),
+						s.TextColor(func() s.Color { a.viewRevision(); return radixGreen(a.pal.dark, 11) }),
+					)
 				})
 			})
 		})
@@ -904,14 +1068,16 @@ func (a *app) mobileSearchTabs() {
 	if a.route.query == "" {
 		return
 	}
-	ui.Row().Style(s.Padding(0, 10), s.Height(44), s.Align(s.Center)).Children(func() {
-		for _, tab := range searchKinds {
-			selected := tab.kind == a.route.kind
-			b := ui.ButtonBase().Label(tab.label).AccessSelected(selected).Style(s.Height(36), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Radius(18))
-			if selected {
-				b.Style(s.Background(radixGreen(a.pal.dark, 3)), s.TextColor(radixGreen(a.pal.dark, 11)))
+	ui.Show(func() bool { return !a.selectionActive() }, func() {
+		ui.Row().Style(s.Padding(0, 10), s.Height(44), s.Align(s.Center)).Children(func() {
+			for _, tab := range searchKinds {
+				selected := tab.kind == a.route.kind
+				b := ui.ButtonBase().Label(tab.label).AccessSelected(selected).Style(s.Height(36), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Radius(18))
+				if selected {
+					b.Style(s.Background(radixGreen(a.pal.dark, 3)), s.TextColor(radixGreen(a.pal.dark, 11)))
+				}
+				b.OnClick(func() { a.searchTab(tab.kind) }).Children(func() { ui.Text(tab.label).Style(s.FontSize(13), s.FontWeight(600)) })
 			}
-			b.OnClick(func() { a.searchTab(tab.kind) }).Children(func() { ui.Text(tab.label).Style(s.FontSize(13), s.FontWeight(600)) })
-		}
+		})
 	})
 }

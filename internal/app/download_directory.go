@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -109,6 +110,9 @@ func (a *app) setDownloadDirectory(dir string) error {
 		probeName := probe.Name()
 		_ = probe.Close()
 		_ = os.Remove(probeName)
+	}
+	if old := a.downloadDir(); filepath.IsAbs(old) && old != dir && !slices.Contains(a.settings.PreviousDownloadDirs, old) {
+		a.settings.PreviousDownloadDirs = append(a.settings.PreviousDownloadDirs, old)
 	}
 	a.settings.DownloadDir = dir
 	a.downloadDirError = ""

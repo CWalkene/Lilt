@@ -119,11 +119,15 @@ type purchasedID struct {
 	mid string
 }
 
-func (d *purchasedData) markSeen(id int64, mid string) bool {
-	key := purchasedID{mid: mid}
+func purchaseKey(id int64, mid string) purchasedID {
 	if id > 0 {
-		key = purchasedID{id: id}
+		return purchasedID{id: id}
 	}
+	return purchasedID{mid: mid}
+}
+
+func (d *purchasedData) markSeen(id int64, mid string) bool {
+	key := purchaseKey(id, mid)
 	if key == (purchasedID{}) {
 		return true
 	}
@@ -399,11 +403,14 @@ func (a *app) purchasedHeader(d *purchasedData) {
 				if a.pl.Shuffle() {
 					a.pl.ToggleShuffle()
 				}
-				a.pl.PlayQueue(d.songs, firstPlayable(d.songs))
+				a.pl.PlayQueue(d.songs, 0)
 			})
-			pillButton(iconDownload, "下载", a.pal.hover.Over(a.pal.bg), a.pal.text).OnClick(a.action(func() {
+			pillButton(iconDownload, "下载全部", a.pal.hover.Over(a.pal.bg), a.pal.text).OnClick(a.action(func() {
 				a.enqueueDownloads(d.songs)
 			}))
+		}
+		if a.route.tab == purchasedSongs {
+			a.batchSelectButton(d.songs)
 		}
 		iconButton(iconReload, 17, a.pal.muted, "刷新已购音乐").Disabled(d.page.loading).
 			OnClick(a.action(func() { a.loadPurchased(a.route.tab, true) }))

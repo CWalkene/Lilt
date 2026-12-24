@@ -58,6 +58,13 @@ func (a *app) suggest(q string) {
 	// The listener's own playlists match right away; online suggestions wait
 	// for typing to pause.
 	a.suggestMine(q, gen)
+	if len([]rune(q)) > 60 {
+		s.loading = false
+		if len(s.playlistTracks) > 0 {
+			a.refreshView()
+		}
+		return
+	}
 	if len(s.playlistTracks) > 0 {
 		a.refreshView()
 	}
@@ -179,26 +186,34 @@ func suggestionList(res qqmusic.Suggestions) []suggestion {
 		if key == "" {
 			continue
 		}
-		byKind["songs"] = append(byKind["songs"], suggestion{key, t.Name, t.ArtistNames(), "单曲",
-			route{page: pageSearch, query: t.Name, kind: searchOverview}, &t})
+		byKind["songs"] = append(byKind["songs"], suggestion{
+			key: key, name: t.Name, detail: t.ArtistNames(), kind: "单曲",
+			route: route{page: pageSearch, query: t.Name, kind: qqmusic.SearchSongs}, track: &t,
+		})
 	}
 	for _, ar := range res.Artists {
 		if ar.ID <= 0 {
 			continue
 		}
-		byKind["artists"] = append(byKind["artists"], suggestion{suggestionKey("artist", ar.ID, ar.MID), ar.Name, "", "歌手",
-			route{page: pageArtist, id: ar.ID}, nil})
+		byKind["artists"] = append(byKind["artists"], suggestion{
+			key: suggestionKey("artist", ar.ID, ar.MID), name: ar.Name, kind: "歌手",
+			route: route{page: pageArtist, id: ar.ID},
+		})
 	}
 	for _, al := range res.Albums {
 		if al.ID <= 0 {
 			continue
 		}
-		byKind["albums"] = append(byKind["albums"], suggestion{suggestionKey("album", al.ID, al.MID), al.Name, al.ArtistNames(), "专辑",
-			route{page: pageAlbum, id: al.ID}, nil})
+		byKind["albums"] = append(byKind["albums"], suggestion{
+			key: suggestionKey("album", al.ID, al.MID), name: al.Name, detail: al.ArtistNames(), kind: "专辑",
+			route: route{page: pageAlbum, id: al.ID},
+		})
 	}
 	for _, pl := range res.Playlists {
-		byKind["playlists"] = append(byKind["playlists"], suggestion{fmt.Sprint("playlist:", pl.ID), pl.Name, pl.Creator.Nickname, "歌单",
-			route{page: pagePlaylist, id: pl.ID}, nil})
+		byKind["playlists"] = append(byKind["playlists"], suggestion{
+			key: fmt.Sprint("playlist:", pl.ID), name: pl.Name, detail: pl.Creator.Nickname, kind: "歌单",
+			route: route{page: pagePlaylist, id: pl.ID},
+		})
 	}
 	var out []suggestion
 	for _, kind := range append(res.Order, "songs", "artists", "albums", "playlists") {
@@ -219,9 +234,266 @@ func suggestionKey(kind string, id int64, mid string) string {
 }
 
 func searchPanelStyle(p palette) style.Attr {
+	if !p.dark {
+		pop := popoverColors(false)
+		return style.Of(style.Padding(6), style.Radius(12), style.Background(pop.fill),
+			style.BorderWidth(pop.border), style.BorderColor(pop.edge),
+			style.Shadow(pop.shadow))
+	}
 	return style.Of(style.Padding(6), style.Radius(12), style.Background(p.bg),
 		style.BorderWidth(1), style.BorderColor(p.hairline),
 		style.Shadow(style.BoxShadow{Y: 8, Blur: 24, Spread: -4, Color: radixInk.Alpha(0.2)}))
+}
+
+// suggestionView is what a search suggestion panel shows for the current draft:
+// the search action, the suggestions answered for the same query, and matches
+// in the listener's playlists.
+type suggestionView struct {
+	draft, query    string
+	fresh           bool // the suggestion reply is for query
+	items           []suggestion
+	tracks          []playlistTrackMatch
+	loading, failed bool
+}
+
+func (a *app) suggestionView() suggestionView {
+	draft := a.searchDraft.Get()
+	q := strings.TrimSpace(draft)
+	v := suggestionView{draft: draft, query: q}
+	if q == "" || a.suggestions.query != q {
+		return v
+	}
+	v.fresh = true
+	v.items = a.suggestions.items
+	v.tracks = a.suggestions.playlistTracks
+	if len(v.tracks) > 0 && len(v.items) > suggestOnlineWithTracks {
+		v.items = v.items[:suggestOnlineWithTracks]
+	}
+	v.loading, v.failed = a.suggestions.loading, a.suggestions.failed
+	return v
+}
+
+// openSuggestion chooses an online suggestion: a song searches for it and is
+// pinned first, while a page opens its page and remembers the typed query.
+func (a *app) openSuggestion(sg suggestion, q string) {
+	if sg.route.page == pageSearch {
+		r := sg.route
+		if !a.mobile {
+			r.kind = searchOverview
+		}
+		a.searchFor(r)
+		r.kind = qqmusic.SearchSongs
+		if d := a.searches[r]; d != nil {
+			d.pinned = sg.track
+		}
+		return
+	}
+	a.rememberSearch(q)
+	a.dismissSuggestions()
+	if a.mobile {
+		a.mobilePrepareSuggestionNav(q)
+	}
+	a.open(sg.route)
+}
+
+// openSuggestionTrack chooses a matching song in one of the listener's
+// playlists, opening that playlist at the song.
+func (a *app) openSuggestionTrack(match playlistTrackMatch, q string) {
+	a.rememberSearch(q)
+	a.dismissSuggestions()
+	if a.mobile {
+		a.mobilePrepareSuggestionNav(q)
+		a.mobileJumpToPlaylistTrack(match.playlistID, match.track.ID)
+		return
+	}
+	a.jumpToPlaylistTrack(match.playlistID, match.track.ID)
+}
+
+// suggestLook is how a desktop suggestion row is sized and set.
+type suggestLook struct {
+	rowMinHeight             float32
+	rowPaddingV, rowPaddingH float32
+	rowRadius                float32
+	nameSize, detailSize     float32
+	kindSize, iconSize       float32
+}
+
+var desktopSuggestLook = suggestLook{
+	rowMinHeight: 36, rowPaddingV: 6, rowPaddingH: 10, rowRadius: 7,
+	nameSize: 13, detailSize: 11.5, kindSize: 11.5, iconSize: 13,
+}
+
+type suggestEntry struct {
+	key    string
+	row    ui.Element
+	choose func()
+}
+
+type desktopSuggestMenu struct {
+	input     *ui.TextInputElement
+	open      *ui.Signal[bool]
+	activeKey *ui.Signal[string]
+	entries   []suggestEntry
+	seen      string
+}
+
+func (m *desktopSuggestMenu) close(draft string) {
+	m.seen = draft
+	m.open.Set(false)
+	m.activeKey.Set("")
+}
+
+func (m *desktopSuggestMenu) move(dir int) {
+	if len(m.entries) == 0 {
+		return
+	}
+	at := -1
+	cur := m.activeKey.Peek()
+	for i, e := range m.entries {
+		if e.key == cur {
+			at = i
+			break
+		}
+	}
+	switch {
+	case at < 0 && dir > 0:
+		at = 0
+	case at < 0:
+		at = len(m.entries) - 1
+	default:
+		at = min(max(at+dir, 0), len(m.entries)-1)
+	}
+	m.activeKey.Set(m.entries[at].key)
+}
+
+func (m *desktopSuggestMenu) active() (suggestEntry, bool) {
+	cur := m.activeKey.Peek()
+	for _, e := range m.entries {
+		if e.key == cur {
+			return e, true
+		}
+	}
+	return suggestEntry{}, false
+}
+
+// suggestOption is one choice in the desktop search suggestions panel.
+func (a *app) suggestOption(menu *desktopSuggestMenu, glide *ui.Signal[menuHoverRow], key, label string, choose func()) ui.Element {
+	look := desktopSuggestLook
+	row := ui.Row().Key(key).Role(ui.RoleOption).Label(label).
+		Checked(func() bool { return menu.activeKey.Get() == key }).
+		Style(
+			style.MinHeight(look.rowMinHeight), style.Padding(look.rowPaddingV, look.rowPaddingH),
+			style.Gap(10), style.Radius(look.rowRadius), style.Align(style.Center),
+		)
+	run := a.action(func() {
+		menu.close(a.searchDraft.Peek())
+		choose()
+	})
+	menu.entries = append(menu.entries, suggestEntry{key: key, row: row, choose: run})
+	row.OnHover(func(in bool) {
+		if in {
+			menu.activeKey.Set(key)
+		}
+	})
+	row.OnClick(run)
+	ui.Watch(func() bool { return menu.activeKey.Get() == key }, func(active, _ bool) {
+		if active {
+			glide.Set(menuHoverRow{row: row, active: true})
+			menu.input.ActiveDescendant(row)
+		} else if glide.Peek().row == row {
+			glide.Set(menuHoverRow{})
+		}
+	})
+	ui.OnCleanup(func() {
+		if glide.Peek().row == row {
+			glide.Set(menuHoverRow{})
+		}
+	})
+	return row
+}
+
+// searchSuggestionRows fills panel with the search action, online suggestions
+// and the listener's playlist matches for what is typed. Call it inside a
+// Dynamic so arriving suggestions redraw the panel.
+func (a *app) searchSuggestionRows(menu *desktopSuggestMenu, glide *ui.Signal[menuHoverRow], panel ui.Element) {
+	a.viewRevision()
+	look := desktopSuggestLook
+	view := a.suggestionView()
+	if view.query == "" {
+		return
+	}
+	q := view.query
+	panel.Label("搜索建议")
+	a.suggestOption(menu, glide, "query", "搜索“"+q+"”", func() { a.search(q) }).Children(func() {
+		ui.Icon(iconSearch).Style(style.Width(look.iconSize), style.Height(look.iconSize), style.TextColor(a.pal.muted))
+		ui.Text("搜索“"+q+"”").Style(style.FontSize(look.nameSize), style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+	})
+	if !view.fresh {
+		return
+	}
+	for _, sg := range view.items {
+		a.suggestOption(menu, glide, sg.key, sg.kind+"："+sg.name, func() { a.openSuggestion(sg, q) }).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				musicText(sg.name).Style(style.FontSize(look.nameSize), style.SingleLine(true))
+				if sg.detail != "" {
+					musicText(sg.detail).Style(style.FontSize(look.detailSize), style.TextColor(a.pal.muted), style.SingleLine(true))
+				}
+			})
+			if a.pl != nil && sg.track != nil && sg.track.ID > 0 && a.canPlay(sg.track) {
+				a.suggestionPlayButton(menu, sg, q)
+			}
+			ui.Text(sg.kind).Style(style.FontSize(look.kindSize), style.TextColor(a.pal.faint))
+		})
+	}
+	if len(view.tracks) == 0 {
+		return
+	}
+	ui.Box().Style(style.Height(1), style.Width(style.Fill), style.Background(a.pal.hairline), style.Margin(4, 6))
+	ui.Text("歌单歌曲").Style(style.FontSize(look.kindSize), style.FontWeight(600), style.TextColor(a.pal.faint),
+		style.Padding(6, 10, 2, 10))
+	for _, match := range view.tracks {
+		label := match.track.Name + "（" + match.playlistName + "）"
+		key := fmt.Sprintf("playlist-track:%d:%d", match.playlistID, match.track.ID)
+		a.suggestOption(menu, glide, key, label, func() { a.openSuggestionTrack(match, q) }).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				musicText(match.track.Name).Style(style.FontSize(look.nameSize), style.SingleLine(true), style.Ellipsis("…"))
+				if artists := match.track.ArtistNames(); artists != "" {
+					musicText(artists).Style(style.FontSize(look.detailSize), style.TextColor(a.pal.muted),
+						style.SingleLine(true), style.Ellipsis("…"))
+				}
+			})
+			musicText(match.playlistName).Style(style.FontSize(look.kindSize), style.TextColor(a.pal.faint),
+				style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(140), style.Shrink(1), style.MinWidth(0))
+		})
+	}
+}
+
+func (a *app) suggestionPlayButton(menu *desktopSuggestMenu, sg suggestion, q string) {
+	p := a.pal
+	playHover := radixInk.Alpha(0.10)
+	if p.dark {
+		playHover = radixPaper.Alpha(0.14)
+	}
+	ui.ButtonBase().Key("play").Label("播放："+sg.name).Style(
+		style.Width(20), style.Height(20), style.Radius(999), style.NoShrink(true),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Background(style.Transparent), style.TextColor(p.faint),
+		style.Hover(style.Background(playHover), style.TextColor(p.text), style.Scale(1.06)),
+		style.Pressed(style.Scale(0.92)),
+		ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
+	).OnClick(a.action(func() {
+		menu.close(a.searchDraft.Peek())
+		a.openSuggestion(sg, q)
+		if cur := a.pl.Current(); cur != nil && cur.ID == sg.track.ID {
+			if !a.pl.Playing() {
+				a.pl.TogglePlay()
+			}
+			return
+		}
+		a.pl.PlayNow(*sg.track)
+	})).Children(func() {
+		ui.Icon(iconPlay).Style(style.Width(9), style.Height(9), style.Margin(0, 0, 0, 1))
+	})
 }
 
 // Keep the editor mounted while tabs and result pages change.
@@ -230,14 +502,14 @@ func (a *app) searchField() {
 		a.searchDraft = ui.NewSignal(a.query)
 	}
 	p := a.pal
-	restBg, hoverBg, focusBg := radixSage(false, 3), radixSage(false, 4), radixPaper
-	restBorder, hoverBorder := radixInk.Alpha(0.065), radixInk.Alpha(0.11)
+	restBg, hoverBg, focusBg := radixInk.Alpha(0.038), radixInk.Alpha(0.06), radixPaper
+	restBorder, hoverBorder := radixInk.Alpha(0.06), radixInk.Alpha(0.10)
 	if p.dark {
 		restBg, hoverBg, focusBg = radixPaper.Alpha(0.055), radixPaper.Alpha(0.085), radixSage(true, 2)
 		restBorder, hoverBorder = radixPaper.Alpha(0.085), radixPaper.Alpha(0.13)
 	}
 	// Keep the input flush with field's top, bottom and trailing edges so
-	// cb.Popup (anchored to cb.Input) aligns cleanly under field with Align End.
+	// the suggestion popover (anchored to input) aligns cleanly under field with Align End.
 	field := ui.Row().Key("search-field").Style(
 		style.Width(420), style.Shrink(1), style.MinWidth(0), style.Height(28), style.Padding(0, 0, 0, 11), style.Gap(6), style.Radius(999), style.Align(style.Center),
 		style.Background(restBg), style.BorderWidth(1), style.BorderColor(restBorder),
@@ -255,9 +527,16 @@ func (a *app) searchField() {
 			}
 			return p.faint
 		}))
-		cb := ui.ComboboxBase(a.searchDraft)
+		input := ui.TextInputBase(a.searchDraft).Placeholder("搜索")
+		input.Role(ui.RoleComboBox)
+		menu := &desktopSuggestMenu{
+			input:     input,
+			open:      ui.NewSignal(false),
+			activeKey: ui.NewSignal(""),
+			seen:      a.searchDraft.Peek(),
+		}
 		clearSearch := func() {
-			cb.Close()
+			menu.close("")
 			a.dismissSuggestions()
 			if a.route.page == pageSearch {
 				a.show(route{page: pageSearch})
@@ -267,20 +546,81 @@ func (a *app) searchField() {
 			}
 			a.searchBox.Focus()
 		}
-		input := cb.Input.Placeholder("搜索")
 		// Undo can restore the draft without firing the input's OnChange.
-		ui.Watch(a.searchDraft.Get, func(q, _ string) { a.query = q })
+		ui.Watch(a.searchDraft.Get, func(q, _ string) {
+			a.query = q
+			if q == menu.seen {
+				return
+			}
+			menu.seen = q
+			if !a.searchBox.Focused() {
+				return
+			}
+			if strings.TrimSpace(q) == "" {
+				menu.open.Set(false)
+				menu.activeKey.Set("")
+				return
+			}
+			menu.open.Set(true)
+			menu.activeKey.Set("query")
+		})
+		input.OnClick(func() {
+			if !menu.open.Peek() && strings.TrimSpace(a.searchDraft.Peek()) != "" {
+				menu.open.Set(true)
+				menu.activeKey.Set("query")
+			}
+		})
+		input.OnFocus(func(on bool) {
+			if !on {
+				menu.close(a.searchDraft.Peek())
+			}
+		})
+		input.OnTextKey(func(k ui.TextKey) bool {
+			if k.Mods != 0 {
+				return false
+			}
+			switch k.Key {
+			case ui.KeyDown, ui.KeyUp:
+				if !menu.open.Peek() {
+					if strings.TrimSpace(a.searchDraft.Peek()) == "" {
+						return false
+					}
+					menu.open.Set(true)
+					menu.activeKey.Set("query")
+					return true
+				}
+				if k.Key == ui.KeyDown {
+					menu.move(1)
+				} else {
+					menu.move(-1)
+				}
+				return true
+			case ui.KeyEnter:
+				if menu.open.Peek() {
+					if e, ok := menu.active(); ok {
+						e.choose()
+						return true
+					}
+				}
+			case ui.KeyEscape:
+				if menu.open.Peek() {
+					menu.close(a.searchDraft.Peek())
+					return true
+				}
+			}
+			return false
+		})
 		input.OnSubmit(a.action(func() {
 			q := a.searchDraft.Peek()
 			if strings.TrimSpace(q) == "" {
 				clearSearch()
 				return
 			}
-			cb.Close()
+			menu.close(q)
 			a.search(q)
 		}))
 		a.searchInput = input
-		input.PopoverMenu(func(m *ui.Menu) {
+		input.ContextMenu(func(m *ui.Menu) {
 			m.Style(searchPanelStyle(p), style.MinWidth(132), style.TextColor(p.text))
 			m.ItemStyle(style.MinHeight(32), style.Padding(6, 10), style.Radius(7), style.FontSize(13))
 			m.SeparatorStyle(style.Background(p.hairline), style.Margin(4, 6))
@@ -296,7 +636,7 @@ func (a *app) searchField() {
 		})
 		ui.OnCleanup(a.dismissSuggestions)
 		ui.Watch(func() string {
-			if cb.Open() && a.searchBox.Focused() {
+			if menu.open.Get() && a.searchBox.Focused() {
 				return strings.TrimSpace(a.searchDraft.Get())
 			}
 			return ""
@@ -307,119 +647,20 @@ func (a *app) searchField() {
 				a.dismissSuggestions()
 			}
 		})
-		cb.Popup(func(panel ui.Element) {
-			panel.Style(searchPanelStyle(p), style.Width(func() style.Length { return style.Px(field.Size().Get().Width) }))
+		ui.PopoverBase(input.Element, menu.open, func(panel ui.Element) {
+			panel.Role(ui.RoleListBox).KeepFocus().Label("搜索建议").Style(
+				searchPanelStyle(a.pal),
+				style.Width(func() style.Length { return style.Px(field.Size().Get().Width) }),
+			)
+			input.Controls(panel)
+			glide := menuHoverGlide(panel, a.pal.hover, desktopSuggestLook.rowRadius)
+			ui.OnCleanup(func() {
+				menu.entries = nil
+				glide.Set(menuHoverRow{})
+			})
 			ui.Dynamic(func() {
-				a.viewRevision()
-				draft := a.searchDraft.Get()
-				q := strings.TrimSpace(draft)
-				option := func(key, value, label string, choose func()) ui.Element {
-					// MyGo writes the option's value to the input before OnClick.
-					return cb.Item(value).Key(key).Style(style.MinHeight(36), style.Padding(6, 10), style.Gap(10),
-						style.Radius(7), style.Align(style.Center), style.Checked(style.Background(p.hover))).Label(label).
-						OnClick(a.action(choose))
-				}
-				if q == "" {
-					return
-				}
-				panel.Label("搜索建议")
-				option("query", q, "搜索“"+q+"”", func() { a.search(q) }).Children(func() {
-					ui.Icon(iconSearch).Style(style.Width(13), style.Height(13), style.TextColor(p.muted))
-					ui.Text("搜索“"+q+"”").Style(style.FontSize(13), style.FontWeight(500), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-				})
-				if a.suggestions.query == q {
-					items := a.suggestions.items
-					tracks := a.suggestions.playlistTracks
-					if len(tracks) > 0 && len(items) > suggestOnlineWithTracks {
-						items = items[:suggestOnlineWithTracks]
-					}
-					for _, sg := range items {
-						value := draft
-						if sg.route.page == pageSearch {
-							value = sg.route.query
-						}
-						openSong := func() {
-							a.searchFor(sg.route)
-							songsRoute := route{page: pageSearch, query: sg.route.query, kind: qqmusic.SearchSongs}
-							if d := a.searches[songsRoute]; d != nil {
-								d.pinned = sg.track
-							}
-						}
-						playSong := func() {
-							if sg.track == nil || sg.track.ID <= 0 || !sg.track.Playable() {
-								return
-							}
-							if cur := a.pl.Current(); cur != nil && cur.ID == sg.track.ID {
-								if !a.pl.Playing() {
-									a.pl.TogglePlay()
-								}
-								return
-							}
-							a.pl.PlayNow(*sg.track)
-						}
-						option(sg.key, value, sg.kind+"："+sg.name, func() {
-							if sg.route.page == pageSearch {
-								openSong()
-								return
-							}
-							a.rememberSearch(q)
-							a.dismissSuggestions()
-							a.open(sg.route)
-						}).Children(func() {
-							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-								musicText(sg.name).Style(style.FontSize(13), style.SingleLine(true))
-								if sg.detail != "" {
-									musicText(sg.detail).Style(style.FontSize(11.5), style.TextColor(p.muted), style.SingleLine(true))
-								}
-							})
-							if sg.route.page == pageSearch && sg.track != nil && sg.track.ID > 0 && sg.track.Playable() {
-								playHover := radixInk.Alpha(0.10)
-								if p.dark {
-									playHover = radixPaper.Alpha(0.14)
-								}
-								ui.ButtonBase().Key("play").Label("播放："+sg.name).Style(
-									style.Width(20), style.Height(20), style.Radius(999), style.NoShrink(true),
-									style.Align(style.Center), style.Justify(style.Center),
-									style.Background(style.Transparent), style.TextColor(p.faint),
-									style.Hover(style.Background(playHover), style.TextColor(p.text), style.Scale(1.06)),
-									style.Pressed(style.Scale(0.92)),
-									ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
-								).OnClick(a.action(func() {
-									cb.Close()
-									openSong()
-									playSong()
-								})).Children(func() {
-									ui.Icon(iconPlay).Style(style.Width(9), style.Height(9), style.Margin(0, 0, 0, 1))
-								})
-							}
-							ui.Text(sg.kind).Style(style.FontSize(11.5), style.TextColor(p.faint))
-						})
-					}
-					if len(tracks) > 0 {
-						ui.Box().Style(style.Height(1), style.Width(style.Fill), style.Background(p.hairline), style.Margin(4, 6))
-						ui.Text("歌单歌曲").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(p.faint),
-							style.Padding(6, 10, 2, 10))
-						for _, match := range tracks {
-							label := match.track.Name + "（" + match.playlistName + "）"
-							key := fmt.Sprintf("playlist-track:%d:%d", match.playlistID, match.track.ID)
-							option(key, draft, label, func() {
-								a.rememberSearch(q)
-								a.dismissSuggestions()
-								a.jumpToPlaylistTrack(match.playlistID, match.track.ID)
-							}).Children(func() {
-								ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-									musicText(match.track.Name).Style(style.FontSize(13), style.SingleLine(true), style.Ellipsis("…"))
-									if artists := match.track.ArtistNames(); artists != "" {
-										musicText(artists).Style(style.FontSize(11.5), style.TextColor(p.muted),
-											style.SingleLine(true), style.Ellipsis("…"))
-									}
-								})
-								musicText(match.playlistName).Style(style.FontSize(11.5), style.TextColor(p.faint),
-									style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(140), style.Shrink(1), style.MinWidth(0))
-							})
-						}
-					}
-				}
+				menu.entries = menu.entries[:0]
+				a.searchSuggestionRows(menu, glide, panel)
 			})
 		}, ui.Placement{Side: ui.SideBottom, Align: style.End, Offset: 8})
 	})

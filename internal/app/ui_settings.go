@@ -45,7 +45,7 @@ func (a *app) openSettings() {
 		DisableMaximize: true,
 		DisableMinimize: true,
 		AutoHideMenuBar: true,
-		BackgroundColor: "light-dark(" + radixSageLight[1] + ", " + radixSageDark[1] + ")",
+		BackgroundColor: "light-dark(#ffffff, " + radixSageDark[1] + ")",
 		Content:         ui.View(a.settingsView),
 	})
 	a.settingsWin.OnClosed(func() {
@@ -70,7 +70,13 @@ func (a *app) changed() {
 func (a *app) settingsView() {
 	c := ui.Current()
 	c.SetThemes(applyAppTheme(ui.LightTheme()), applyAppTheme(ui.DarkTheme()))
-	c.Root().Style(mygostyle.Background(func() mygostyle.Color { return paletteFor(c.Theme()).sidebar }))
+	c.Root().Style(mygostyle.Background(func() mygostyle.Color {
+		p := paletteFor(c.Theme())
+		if p.dark {
+			return p.sidebar
+		}
+		return p.bg
+	}))
 	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
 		if a.settingsWin != nil {
 			a.settingsWin.Close()
@@ -97,7 +103,11 @@ func (a *app) settingsPage() {
 	a.setPageScroll(scroll)
 	ui.ScrollView().Key("settings-page").Ref(&a.settingsPane).TrackScroll(scroll).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(func() mygostyle.Color {
-			return paletteFor(c.Theme()).sidebar
+			p := paletteFor(c.Theme())
+			if p.dark {
+				return p.sidebar
+			}
+			return p.bg
 		}), mygostyle.Padding(top+pageGap, pagePad, bottom+48, pagePad)).
 		ScrollbarInsets(mygostyle.Pad(top, 0, bottom, 0)).Children(func() {
 		ui.Row().Style(mygostyle.Justify(mygostyle.Center)).Children(func() {
@@ -115,7 +125,11 @@ func (a *app) settingsContent(dark bool) {
 	s := &a.settings
 
 	group := func(title string, rows func()) {
-		ui.Text(title).Style(mygostyle.FontSize(12), mygostyle.FontWeight(600), mygostyle.TextColor(p.muted), mygostyle.Margin(14, 4, 4, 4))
+		titleColor := p.faint
+		if dark {
+			titleColor = p.muted
+		}
+		ui.Text(title).Style(mygostyle.FontSize(12), mygostyle.FontWeight(600), mygostyle.TextColor(titleColor), mygostyle.Margin(14, 4, 4, 4))
 		ui.Column().Style(settingCardStyle(p)).Children(func() {
 			ui.Column().Dividers(mygostyle.Rule{Width: 1, Color: settingDividerColor(dark)}).Children(rows)
 		})
@@ -132,8 +146,8 @@ func (a *app) settingsContent(dark bool) {
 		})
 	}
 
-	group("通用", func() {
-		row("外观", "", func() {
+	group("外观", func() {
+		row("主题模式", "", func() {
 			modes := []string{"system", "light", "dark"}
 			i := 0
 			for k, m := range modes {
@@ -170,74 +184,61 @@ func (a *app) settingsContent(dark bool) {
 				}, labels...)
 			})
 		}
-
-		if a.canHideOnClose() {
-			hideLabel := "关闭主窗口时最小化到托盘"
-			switch runtime.GOOS {
-			case "darwin":
-				hideLabel = "关闭主窗口时保持后台运行"
-			case "linux":
-				hideLabel = "关闭主窗口时隐藏到托盘"
-			}
-			row(hideLabel, "", func() {
-				hideOnClose := !s.QuitOnClose
-				settingSwitch(&hideOnClose).Key("hide-on-close").Label(hideLabel).OnChange(func() {
-					s.QuitOnClose = !hideOnClose
-					s.save()
-				})
-			})
-			// Only on macOS: elsewhere the icon is always in the notification
-			// area.
-			if runtime.GOOS == "darwin" {
-				row("应用图标", "", func() {
-					labels := make([]string, len(appIcons))
-					chosen := appIcons[0].label
-					for i, ic := range appIcons {
-						labels[i] = ic.label
-						if ic.id == s.AppIcon {
-							chosen = ic.label
+		// Only on macOS: elsewhere the icon is always in the notification
+		// area.
+		if a.canHideOnClose() && runtime.GOOS == "darwin" {
+			row("应用图标", "", func() {
+				labels := make([]string, len(appIcons))
+				chosen := appIcons[0].label
+				for i, ic := range appIcons {
+					labels[i] = ic.label
+					if ic.id == s.AppIcon {
+						chosen = ic.label
+					}
+				}
+				settingSelect(&chosen, labels).Key("app-icon").Label("应用图标").OnChange(func() {
+					for _, ic := range appIcons {
+						if ic.label == chosen {
+							s.AppIcon = ic.id
 						}
 					}
-					settingSelect(&chosen, labels).Key("app-icon").Label("应用图标").OnChange(func() {
-						for _, ic := range appIcons {
-							if ic.label == chosen {
-								s.AppIcon = ic.id
-							}
-						}
-						a.changed()
-						a.changeAppIcon()
-					})
+					a.changed()
+					a.changeAppIcon()
 				})
-			}
+			})
 		}
-	})
-
-	// Only on macOS, the one with a notch player.
-	if a.notch != nil {
-		group("刘海播放器", func() {
-			row("显示刘海播放器", "悬停刘海展开迷你播放器", func() {
-				settingSwitch(&s.Notch).Key("notch").Label("显示刘海播放器").OnChange(func() {
-					a.changed()
-				})
-			})
-			row("播放时显示实时活动", "在刘海两侧显示封面与波形", func() {
-				settingSwitch(&s.NotchActivity).Key("activity").Label("播放时显示实时活动").Disabled(func() bool {
-					a.viewRevision()
-					return !s.Notch
-				}).OnChange(func() {
-					a.changed()
-				})
-			})
-			row("在无刘海的屏幕上常驻显示", "关闭后移至顶部中央唤出", func() {
-				settingSwitch(&s.NotchVirtual).Key("virtual").Label("在无刘海的屏幕上常驻显示").Disabled(func() bool {
-					a.viewRevision()
-					return !s.Notch
-				}).OnChange(func() {
-					a.changed()
-				})
+		row("播放页动态背景", "播放时会增加耗电", func() {
+			flow := s.backdropStyle() == backdropFlow
+			settingSwitch(&flow).Key("backdrop-flow").Label("切换播放页动态背景").OnChange(func() {
+				if flow {
+					s.setBackdropStyle(backdropFlow)
+				} else {
+					s.setBackdropStyle(backdropStill)
+				}
+				s.save()
+				a.redraw()
 			})
 		})
-	}
+		row("进度条特效", "", func() {
+			chosen := progressEffects[0].label
+			labels := make([]string, len(progressEffects))
+			for k, effect := range progressEffects {
+				labels[k] = effect.label
+				if effect.id == s.progressEffect() {
+					chosen = effect.label
+				}
+			}
+			settingSelect(&chosen, labels).Key("progress-effect").Label("选择进度条特效").OnChange(func() {
+				for _, effect := range progressEffects {
+					if effect.label == chosen {
+						s.setProgressEffect(effect.id)
+					}
+				}
+				s.save()
+				a.redraw()
+			})
+		})
+	})
 
 	qualitySelect := func(key, label, current string, target *string) {
 		labels, selected := qualityOptions(current)
@@ -282,37 +283,6 @@ func (a *app) settingsContent(dark bool) {
 		})
 		row("播放操作淡入淡出", "", func() {
 			settingSwitch(&s.PlaybackFade).Key("playback-fade").Label("切换播放操作淡入淡出").OnChange(func() {
-				s.save()
-				a.redraw()
-			})
-		})
-		row("进度条特效", "", func() {
-			chosen := progressEffects[0].label
-			labels := make([]string, len(progressEffects))
-			for k, effect := range progressEffects {
-				labels[k] = effect.label
-				if effect.id == s.progressEffect() {
-					chosen = effect.label
-				}
-			}
-			settingSelect(&chosen, labels).Key("progress-effect").Label("选择进度条特效").OnChange(func() {
-				for _, effect := range progressEffects {
-					if effect.label == chosen {
-						s.setProgressEffect(effect.id)
-					}
-				}
-				s.save()
-				a.redraw()
-			})
-		})
-		row("播放页动态背景", "播放时会增加耗电", func() {
-			flow := s.backdropStyle() == backdropFlow
-			settingSwitch(&flow).Key("backdrop-flow").Label("切换播放页动态背景").OnChange(func() {
-				if flow {
-					s.setBackdropStyle(backdropFlow)
-				} else {
-					s.setBackdropStyle(backdropStill)
-				}
 				s.save()
 				a.redraw()
 			})
@@ -415,13 +385,37 @@ func (a *app) settingsContent(dark bool) {
 		})
 	})
 
-	if !a.mobile {
-		group("下载", func() {
-			a.downloadDirectoryRow()
+	// Only on macOS, the one with a notch player.
+	if a.notch != nil {
+		group("刘海播放器", func() {
+			row("显示刘海播放器", "悬停刘海展开迷你播放器", func() {
+				settingSwitch(&s.Notch).Key("notch").Label("显示刘海播放器").OnChange(func() {
+					a.changed()
+				})
+			})
+			row("播放时显示实时活动", "在刘海两侧显示封面与波形", func() {
+				settingSwitch(&s.NotchActivity).Key("activity").Label("播放时显示实时活动").Disabled(func() bool {
+					a.viewRevision()
+					return !s.Notch
+				}).OnChange(func() {
+					a.changed()
+				})
+			})
+			row("在无刘海的屏幕上常驻显示", "关闭后移至顶部中央唤出", func() {
+				settingSwitch(&s.NotchVirtual).Key("virtual").Label("在无刘海的屏幕上常驻显示").Disabled(func() bool {
+					a.viewRevision()
+					return !s.Notch
+				}).OnChange(func() {
+					a.changed()
+				})
+			})
 		})
 	}
 
-	group("缓存", func() {
+	group("存储与缓存", func() {
+		if !a.mobile {
+			a.downloadDirectoryRow()
+		}
 		ui.DynamicOn(func() string { a.viewRevision(); return a.cacheUsage() }, func(usage string) {
 			row("缓存上限", usage, func() {
 				labels := make([]string, len(cacheLimits))
@@ -456,7 +450,23 @@ func (a *app) settingsContent(dark bool) {
 		})
 	})
 
-	group("关于与更新", func() {
+	group("应用与更新", func() {
+		if a.canHideOnClose() {
+			hideLabel := "关闭主窗口时最小化到托盘"
+			switch runtime.GOOS {
+			case "darwin":
+				hideLabel = "关闭主窗口时保持后台运行"
+			case "linux":
+				hideLabel = "关闭主窗口时隐藏到托盘"
+			}
+			row(hideLabel, "", func() {
+				hideOnClose := !s.QuitOnClose
+				settingSwitch(&hideOnClose).Key("hide-on-close").Label(hideLabel).OnChange(func() {
+					s.QuitOnClose = !hideOnClose
+					s.save()
+				})
+			})
+		}
 		ui.DynamicOn(func() string {
 			a.viewRevision()
 			switch a.update.state {

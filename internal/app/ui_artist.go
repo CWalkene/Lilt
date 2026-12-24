@@ -370,7 +370,7 @@ func (a *app) artistHeader(d *artistData) {
 		if photo == "" {
 			photo = ar.PicURL
 		}
-		ui.Box().Style(style.Width(artistPhotoSize), style.Height(artistPhotoSize)).Style(style.Radius(artistPhotoSize/2), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -10, Color: p.cardShade})).Children(func() {
+		ui.Box().Style(style.Width(artistPhotoSize), style.Height(artistPhotoSize)).Style(style.Radius(artistPhotoSize/2), style.Shadow(heroCoverShadow(p))).Children(func() {
 			a.coverFill(photo, 600, artistPhotoSize/2)
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8)).Children(func() {
@@ -395,14 +395,17 @@ func (a *app) artistHeader(d *artistData) {
 					if a.pl.Shuffle() {
 						a.pl.ToggleShuffle()
 					}
-					a.pl.PlayQueue(songs, firstPlayable(songs))
+					a.pl.PlayQueue(songs, 0)
 				})
 				pillButton(iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).OnClick(func() {
 					if !a.pl.Shuffle() {
 						a.pl.ToggleShuffle()
 					}
-					a.pl.PlayQueue(songs, firstPlayable(songs))
+					a.pl.PlayQueue(songs, 0)
 				})
+				if a.artistTab == artistHot || a.artistTab == artistLatest {
+					a.batchSelectButton(songs)
+				}
 			})
 		})
 	})
@@ -410,6 +413,7 @@ func (a *app) artistHeader(d *artistData) {
 		ui.Text(artistTabTitles[a.artistTab]).Style(style.FontSize(19), style.FontWeight(700), style.LetterSpacing(-0.3))
 		ui.Spacer()
 		a.segments(segmentArtist, &a.artistTab, a.action(func() {
+			a.clearSelection()
 			a.loadArtist(ar.ID)
 		}), "热门", "最新", "专辑")
 	})

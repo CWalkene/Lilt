@@ -619,6 +619,13 @@ func TestSuggestionSongPlayButton(t *testing.T) {
 	searchSuggest = func(context.Context, string) (qqmusic.Suggestions, error) { return qqmusic.Suggestions{}, nil }
 	t.Cleanup(func() { searchSuggest = original })
 	a := newTestApp()
+	stubPlayerLoads(a)
+	stubChanged := a.pl.Changed
+	playRequested := false
+	a.pl.Changed = func() {
+		playRequested = playRequested || a.pl.Loading() && a.pl.Playing()
+		stubChanged()
+	}
 	a.settings = defaultSettings()
 	t.Cleanup(a.dismissSuggestions)
 	tt := ui.NewTester(a.view, 1200, 800)
@@ -667,7 +674,7 @@ func TestSuggestionSongPlayButton(t *testing.T) {
 	if a.route != (route{page: pageSearch, query: "春日影", kind: searchOverview}) {
 		t.Fatalf("opened %+v", a.route)
 	}
-	if cur := a.pl.Current(); cur == nil || cur.ID != 2 || !a.pl.Playing() {
-		t.Fatalf("play button did not start playback: current=%+v playing=%v", cur, a.pl.Playing())
+	if cur := a.pl.Current(); cur == nil || cur.ID != 2 || !playRequested {
+		t.Fatalf("play button did not request playback: current=%+v requested=%v", cur, playRequested)
 	}
 }

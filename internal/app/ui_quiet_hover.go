@@ -155,3 +155,62 @@ func hoverGlideWith(container ui.Element, _ s.Color, _ float32, _ time.Duration,
 	}
 	return &hoverGlideTarget{}
 }
+
+type menuHoverRow struct {
+	row    ui.Element
+	active bool
+}
+
+func menuHoverGlide(container ui.Element, fill s.Color, radius float32) *ui.Signal[menuHoverRow] {
+	c := ui.Current()
+	current := ui.NewSignal(menuHoverRow{})
+	var x, y, w, h hoverGlideAxis
+	var lastPaint time.Time
+	var shown, moving bool
+	omega := 6.64 / listHoverGlideDuration.Seconds()
+	ui.Effect(func() {
+		current.Get()
+		container.Repaint()
+	})
+	container.Draw(func(p *ui.Painter, r ui.Rect) {
+		target := current.Peek()
+		if !target.row.Valid() {
+			shown, moving = false, false
+			return
+		}
+		bounds, row := container.LayoutBounds(), target.row.LayoutBounds()
+		if row.W <= 0 || row.H <= 0 {
+			return
+		}
+		tx, ty := row.X-bounds.X, row.Y-bounds.Y
+		now := p.Now()
+		if !shown || c.Preferences().ReduceMotion {
+			x.set(tx)
+			y.set(ty)
+			w.set(row.W)
+			h.set(row.H)
+			shown, moving = true, false
+		} else {
+			dt := 0.0
+			if moving {
+				dt = min(0.05, max(0, now.Sub(lastPaint).Seconds()))
+			}
+			mx, my := x.step(tx, omega, dt), y.step(ty, omega, dt)
+			mw, mh := w.step(row.W, omega, dt), h.step(row.H, omega, dt)
+			moving = mx || my || mw || mh
+		}
+		lastPaint = now
+		if moving {
+			p.RepaintNext()
+		}
+		if target.active {
+			p.Clip(r, 0, func() {
+				pill := ui.Rect{X: r.X + tx, Y: r.Y + ty, W: float32(w.pos), H: float32(h.pos)}
+				p.Transform(ui.Matrix{A: 1, D: 1, X: float32(x.pos) - tx, Y: float32(y.pos) - ty}, func() {
+					p.Fill(pill, fill, radius)
+				})
+			})
+		}
+	})
+	return current
+}

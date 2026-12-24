@@ -107,7 +107,8 @@ type settings struct {
 	CacheDir string `json:"cacheDir,omitempty"`
 	// DownloadDir is where downloaded songs are saved; empty uses the default
 	// Downloads directory.
-	DownloadDir string `json:"downloadDir,omitempty"`
+	DownloadDir          string   `json:"downloadDir,omitempty"`
+	PreviousDownloadDirs []string `json:"previousDownloadDirs,omitempty"`
 	// PendingCacheDir is migrated and applied before playback on the next launch.
 	// A pointer to an empty string means restore the platform's default.
 	PendingCacheDir *string `json:"pendingCacheDir,omitempty"`

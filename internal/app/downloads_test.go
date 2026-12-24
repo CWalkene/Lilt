@@ -207,6 +207,39 @@ func TestDownloadManagerReconcilesMissingFiles(t *testing.T) {
 	}
 }
 
+func TestDownloadQueueRestoresQualityChangeAndExternalFiles(t *testing.T) {
+	root := t.TempDir()
+	metaDir := filepath.Join(root, "library")
+	oldDir := filepath.Join(root, "old")
+	newDir := filepath.Join(root, "new")
+	track := qqmusic.Track{ID: 42, Name: "Track"}
+	m := newDownloadManagerIn(metaDir, oldDir, nil)
+	path, err := downloadAudioPath(oldDir, true, track, "exhigh", "mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("old-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Put(downloadedTrack{Track: track, Quality: "exhigh", FilePath: path, Format: "mp3"}); err != nil {
+		t.Fatal(err)
+	}
+	if res := m.enqueue([]qqmusic.Track{track}, "lossless", nil, true); res.Queued != 1 {
+		t.Fatalf("quality change was not queued: %+v", res)
+	}
+	m.Close()
+
+	m = newDownloadManagerIn(metaDir, newDir, []string{oldDir})
+	defer m.Close()
+	if got, ok := m.Lookup(track.ID); !ok || got != path {
+		t.Fatalf("old file lost after directory change: %q, %v", got, ok)
+	}
+	tasks := m.Tasks()
+	if len(tasks) != 1 || tasks[0].Status != downloadPaused || tasks[0].Quality != "lossless" {
+		t.Fatalf("quality change did not restore paused: %+v", tasks)
+	}
+}
+
 // A cached song is promoted into downloads without resolving a network URL,
 // and stays available after the playback cache is cleared.
 func TestDownloadTrackPromotesCachedFileAndEnablesOfflineLookup(t *testing.T) {

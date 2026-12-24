@@ -23,7 +23,7 @@ func (a *app) dailyArt(now time.Time, size float32) {
 		art = a.art.get(qqmusic.Sized(a.daily[0].Album.PicURL, 600), artBackdrop)
 	}
 	radius := size * 0.07
-	box := ui.Box().Style(style.Width(size), style.Height(size)).Style(style.Radius(radius), style.Background(radixSage(true, 6)), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -10, Color: a.pal.cardShade}))
+	box := ui.Box().Style(style.Width(size), style.Height(size)).Style(style.Radius(radius), style.Background(radixSage(true, 6)), style.Shadow(heroCoverShadow(a.pal)))
 	in := artIn(box, backdrop(art))
 	box.Children(func() {
 		artImage(backdrop(art), radius, in)
@@ -85,6 +85,9 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 	lift := ui.AnimateTo(func() float32 { return b2f(hovered()) }, ui.Snappy)
 	card.Style(style.Background(colors[0].Get), style.Shadow(func() style.BoxShadow {
 		v := lift.Get()
+		if !a.pal.dark {
+			return style.BoxShadow{Y: 6 + 4*v, Blur: 14 + 6*v, Spread: -4, Color: radixInk.Alpha(0.12 + 0.04*v)}
+		}
 		return style.BoxShadow{Y: 14 + 8*v, Blur: 34 + 12*v, Spread: -14, Color: a.pal.cardShade}
 	}))
 	lit := ui.AnimateTo(func() float32 {
@@ -614,7 +617,7 @@ func (a *app) dailyPlayButton(songs []qqmusic.Track, ours, playing bool) {
 		if ours {
 			a.pl.TogglePlay()
 		} else {
-			a.pl.PlayQueue(songs, firstPlayable(songs))
+			a.pl.PlayQueue(songs, 0)
 		}
 	})
 }
@@ -631,12 +634,15 @@ func (a *app) dailyPicks(songs []qqmusic.Track, allowHover func() bool) {
 			tr := &songs[i]
 			row := ui.ButtonBase().Key(tr.ID).Style(style.Direction(style.Horizontal), style.Gap(12), style.Padding(7, 12), style.Radius(12), style.Align(style.Center)).FocusRing(false).Label(tr.Name).
 				ContextMenu(a.songItems(tr, 0))
+			if !a.canPlay(tr) {
+				row.Disabled(true).Style(ui.LiveOpacity(0.42))
+			}
 			current := cur != nil && cur.ID == tr.ID
 			hovered := glide.background(row, p, func() bool { return current }, allowHover)
 			revealed := rowHoverReveal(row, hovered)
 			row.Children(func() {
 				slot := ui.Box().Style(style.Width(18), style.Height(18)).Style(style.Align(style.Center), style.Justify(style.Center))
-				playAlpha := ui.AnimateTo(func() float32 { return b2f(!current && revealed() && tr.Playable()) }, ui.Animation{Duration: rowHoverFadeDuration})
+				playAlpha := ui.AnimateTo(func() float32 { return b2f(!current && revealed() && a.canPlay(tr)) }, ui.Animation{Duration: rowHoverFadeDuration})
 				slot.Children(func() {
 					if current {
 						a.nowPlayingBars(white)
@@ -841,17 +847,18 @@ func (a *app) dailyPage() {
 						if a.pl.Shuffle() {
 							a.pl.ToggleShuffle()
 						}
-						a.pl.PlayQueue(songs, firstPlayable(songs))
+						a.pl.PlayQueue(songs, 0)
 					})
 					pillButton(iconShuffle, "随机播放", p.hover.Over(p.bg), p.text).OnClick(func() {
 						if !a.pl.Shuffle() {
 							a.pl.ToggleShuffle()
 						}
-						a.pl.PlayQueue(songs, firstPlayable(songs))
+						a.pl.PlayQueue(songs, 0)
 					})
-					pillButton(iconDownload, "下载", p.hover.Over(p.bg), p.text).Disabled(len(songs) == 0).OnClick(a.action(func() {
+					pillButton(iconDownload, "下载全部", p.hover.Over(p.bg), p.text).Disabled(len(songs) == 0).OnClick(a.action(func() {
 						a.enqueueDownloads(songs)
 					}))
+					a.batchSelectButton(songs)
 				})
 			})
 		})

@@ -46,14 +46,14 @@ func (a *app) songItems(tr *qqmusic.Track, pid int64) func(m *ui.Menu) {
 			a.localSongItems(m, tr)
 			return
 		}
-		m.Item("下一首播放").Disabled(!tr.Playable()).OnClick(a.action(func() {
+		m.Item("下一首播放").Disabled(!a.canPlay(tr)).OnClick(a.action(func() {
 			a.pl.PlayNext(*tr)
 			a.toast = "已设为下一首播放"
 		}))
 		switch {
-		case a.isTrackDownloading(tr.ID):
+		case a.isDownloading(tr.ID):
 			m.Item("取消下载").OnClick(a.action(func() {
-				a.cancelDownloadByTrack(tr.ID)
+				a.cancelDownload(tr.ID)
 			}))
 		case !tr.Playable() && !a.isCached(tr.ID):
 			m.Item("下载歌曲").Disabled(true)
@@ -129,7 +129,7 @@ func (a *app) songItems(tr *qqmusic.Track, pid int64) func(m *ui.Menu) {
 }
 
 func (a *app) localSongItems(m *ui.Menu, tr *qqmusic.Track) {
-	m.Item("下一首播放").Disabled(!tr.Playable()).OnClick(a.action(func() {
+	m.Item("下一首播放").Disabled(!a.canPlay(tr)).OnClick(a.action(func() {
 		a.pl.PlayNext(*tr)
 		a.toast = "已设为下一首播放"
 	}))

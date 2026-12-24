@@ -31,24 +31,45 @@ type palette struct {
 func paletteFor(t *ui.Theme) palette { return paletteForDark(t.Dark) }
 
 func paletteForDark(dark bool) palette {
-	shade := radixBlack(3)
-	if dark {
-		shade = radixBlack(7)
+	if !dark {
+		return palette{
+			dark:      false,
+			bg:        radixPaper,
+			sidebar:   style.Hex("#f7f8f9"),
+			text:      radixSage(false, 12),
+			muted:     radixSage(false, 11),
+			faint:     radixSage(false, 9),
+			hairline:  radixInk.Alpha(0.06),
+			hover:     radixInk.Alpha(0.035),
+			press:     radixInk.Alpha(0.06),
+			accent:    radixGreen(false, 9),
+			onAccent:  radixPaper,
+			cardShade: radixBlack(3),
+		}
 	}
 	return palette{
-		dark:      dark,
-		bg:        radixSage(dark, 1),
-		sidebar:   radixSage(dark, 2),
-		text:      radixSage(dark, 12),
-		muted:     radixSage(dark, 11),
-		faint:     radixSage(dark, 11),
-		hairline:  radixSage(dark, 6),
-		hover:     radixSage(dark, 3),
-		press:     radixSage(dark, 5),
-		accent:    radixGreen(dark, 9),
+		dark:      true,
+		bg:        radixSage(true, 1),
+		sidebar:   radixSage(true, 2),
+		text:      radixSage(true, 12),
+		muted:     radixSage(true, 11),
+		faint:     radixSage(true, 11),
+		hairline:  radixSage(true, 6),
+		hover:     radixSage(true, 3),
+		press:     radixSage(true, 5),
+		accent:    radixGreen(true, 9),
 		onAccent:  radixPaper,
-		cardShade: shade,
+		cardShade: radixBlack(7),
 	}
+}
+
+// heroCoverShadow keeps large light-mode cover shadows compact enough to avoid
+// 8-bit gray banding on pure white desktop monitors while preserving dark depth.
+func heroCoverShadow(p palette) style.BoxShadow {
+	if !p.dark {
+		return style.BoxShadow{X: 0, Y: 8, Blur: 18, Spread: -4, Color: radixInk.Alpha(0.14)}
+	}
+	return style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -10, Color: p.cardShade}
 }
 
 // greenGlassTint colors the mobile dock's selected Liquid Glass tab in the
@@ -293,8 +314,20 @@ func (a *app) cover(url string, px int, size, radius float32) ui.Element {
 			ui.LiveOpacity(func() float32 { return 1 - in.Get() }))
 		ui.Image(func() ui.ImageSource { return bmp.Get() }).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 			style.Radius(radius), ui.LiveOpacity(in))
+		coverRim(p.dark, radius, in)
 	})
 	return box
+}
+
+// Keep matching artwork and page backgrounds distinct without clipping or resizing the image.
+func coverRim(dark bool, radius float32, fade *ui.Animated) {
+	color := radixBlack(2)
+	if dark {
+		color = radixWhite(2)
+	}
+	ui.Box().PassThrough(true).Style(style.Position(style.Absolute),
+		style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+		style.Radius(radius), style.BorderWidth(1), style.BorderColor(color), ui.LiveOpacity(fade))
 }
 
 // bitmap returns the cover of art, nil while it loads.
