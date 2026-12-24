@@ -403,7 +403,8 @@ func (a *app) sidebar() {
 	}), s.Gap(4)).DragWindow()
 	colors := a.sidebarColorsPeek(c)
 	sel := a.sidebarSelection()
-	glide := hoverGlideWith(side, colors.hoverFill, 8, 220*time.Millisecond, 0, 0, func(p *ui.Painter, r ui.Rect) {
+	glide := &hoverGlideTarget{}
+	side.Draw(func(p *ui.Painter, r ui.Rect) {
 		sel.paint(p, r, side, colors.selectedBg, 8)
 	})
 	ui.Effect(func() {
@@ -521,14 +522,11 @@ func (a *app) navItem(icon, activeIcon *ui.SVG, label string, r route, allowHove
 	return b
 }
 
-// styleSidebarItem gives navigation and playlists the same selection cue,
-// distinct from hover across solid, Mica and Acrylic surfaces. The sliding
-// pill paints the selection background; this animates the row foreground.
+// styleSidebarItem keeps hover distinct from selection across sidebar materials.
 func (a *app) styleSidebarItem(b ui.Element, selected func() bool, allowHover bool) {
 	p := a.pal
 	sc := a.sidebarColorsPeek(ui.Current())
 	resting := p.muted.Mix(p.text, 0.22)
-	transition := ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 120 * time.Millisecond}})
 	restingStyle := s.Of(
 		s.Background(s.Transparent),
 		s.FocusVisible(s.Background(sc.hoverFill)),
@@ -540,7 +538,7 @@ func (a *app) styleSidebarItem(b ui.Element, selected func() bool, allowHover bo
 	// Keep the existing inset without drawing a frame around the selection.
 	b.Checked(selected).Style(s.Background(s.Transparent), s.BorderWidth(1), s.BorderColor(s.Transparent), s.Dynamic(func() s.Attr {
 		if selected() {
-			return s.Of(s.TextColor(p.text), transition)
+			return s.TextColor(p.text)
 		}
 		return restingStyle
 	}))

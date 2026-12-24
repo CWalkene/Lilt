@@ -175,7 +175,7 @@ type app struct {
 	pageStates map[route]*pageScrollState
 	pageLRU    visitedPageLRU
 	navScroll  *ui.ScrollState
-	sidebarSel *sidebarSelection // sidebar's selected-item highlight, gliding between items
+	sidebarSel *sidebarSelection
 
 	mineCollapsed, savedCollapsed bool
 

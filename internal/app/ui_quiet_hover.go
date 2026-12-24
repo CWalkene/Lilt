@@ -148,14 +148,6 @@ func hoverGlide(ui.Element, s.Color, float32, time.Duration, float32, float32) *
 	return &hoverGlideTarget{}
 }
 
-// hoverGlideWith keeps hover instant while painting behind (e.g. sidebar selection) in container.
-func hoverGlideWith(container ui.Element, _ s.Color, _ float32, _ time.Duration, _, _ float32, behind func(p *ui.Painter, r ui.Rect)) *hoverGlideTarget {
-	if behind != nil {
-		container.Draw(behind)
-	}
-	return &hoverGlideTarget{}
-}
-
 type menuHoverRow struct {
 	row    ui.Element
 	active bool

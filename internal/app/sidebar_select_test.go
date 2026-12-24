@@ -23,9 +23,7 @@ func pillSample(r ui.Rect) (int, int) {
 	return int(r.X + r.W - 8), int(r.Y + r.H/2)
 }
 
-// Moving between sidebar items glides the selection highlight through the
-// rows between them and settles with no frames left requested.
-func TestSidebarSelectionGlidesBetweenItems(t *testing.T) {
+func TestSidebarSelectionSwitchesImmediately(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.SidebarMaterial = "solid"
@@ -49,70 +47,18 @@ func TestSidebarSelectionGlidesBetweenItems(t *testing.T) {
 	a.route = route{page: pageCharts}
 	a.refreshView()
 	tt.Frame()
-	if tt.Image().RGBAAt(hx, hy) == bg {
-		t.Fatal("selection highlight jumped off the previous row before gliding")
-	}
-	if !tt.FrameRequested() {
-		t.Fatal("switching sidebar items did not animate")
-	}
-	passedSearch := false
-	for range 12 {
-		tt.Advance(16 * time.Millisecond)
-		if tt.Image().RGBAAt(sx, sy) != bg {
-			passedSearch = true
-		}
-	}
-	if !passedSearch {
-		t.Fatal("selection highlight did not pass through the row between")
-	}
-	tt.Advance(400 * time.Millisecond)
 	if tt.Image().RGBAAt(cx, cy) == bg {
-		t.Fatal("selection highlight did not settle on the new item")
+		t.Fatal("selection highlight did not appear on the new item in the first frame")
 	}
 	if tt.Image().RGBAAt(hx, hy) != bg || tt.Image().RGBAAt(sx, sy) != bg {
 		t.Fatal("selection highlight left a trail on the old rows")
 	}
 	if tt.FrameRequested() {
-		t.Fatal("settled sidebar selection kept requesting frames")
+		t.Fatal("switching sidebar items requested an animation frame")
 	}
 }
 
-// With Reduce Motion, switching sidebar items snaps the selection at once and
-// requests no animation frames.
-func TestSidebarSelectionReduceMotion(t *testing.T) {
-	a := newTestApp()
-	a.settings = defaultSettings()
-	a.settings.SidebarMaterial = "solid"
-	a.route = route{page: pageHome}
-	tt := newSidebarPillTester(a, 240, 480)
-	defer tt.Close()
-	tt.SetDark(true)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.Frame()
-
-	home := find(t, tt, "首页")
-	search := find(t, tt, "搜索")
-	charts := find(t, tt, "排行榜")
-	hx, hy := pillSample(home)
-	cx, cy := pillSample(charts)
-	sx, sy := pillSample(search)
-	bg := tt.Image().RGBAAt(sx, sy)
-
-	a.route = route{page: pageCharts}
-	a.refreshView()
-	tt.Frame()
-	if tt.Image().RGBAAt(hx, hy) != bg || tt.Image().RGBAAt(cx, cy) == bg {
-		t.Fatal("reduced motion did not snap the selection to the new item")
-	}
-	tt.Advance(400 * time.Millisecond)
-	if tt.FrameRequested() {
-		t.Fatal("reduced-motion selection switch kept requesting frames")
-	}
-}
-
-// Switching to Settings and opening or closing Now Playing crossfades the
-// selection cleanly, and returns to idle once settled.
-func TestSidebarSelectionCrossfadesSettingsAndNowPlaying(t *testing.T) {
+func TestSidebarSelectionSettingsAndNowPlaying(t *testing.T) {
 	a := newTestApp()
 	a.settings = defaultSettings()
 	a.settings.SidebarMaterial = "solid"
@@ -131,23 +77,19 @@ func TestSidebarSelectionCrossfadesSettingsAndNowPlaying(t *testing.T) {
 	a.route = route{page: pageSettings}
 	a.refreshView()
 	tt.Frame()
-	if tt.Image().RGBAAt(hx, hy) == bg {
-		t.Fatal("leaving a nav item snapped the highlight out instead of fading")
-	}
-	tt.Advance(400 * time.Millisecond)
 	sx, sy := pillSample(settings)
 	if tt.Image().RGBAAt(sx, sy) == bg {
-		t.Fatal("selection highlight did not fade in on settings")
+		t.Fatal("selection highlight did not appear immediately on settings")
 	}
 	if tt.Image().RGBAAt(hx, hy) != bg {
 		t.Fatal("selection highlight left a ghost on the old nav row")
 	}
 	if tt.FrameRequested() {
-		t.Fatal("settled settings transition kept requesting frames")
+		t.Fatal("switching to settings requested an animation frame")
 	}
 
 	a.setNowPlaying(true)
-	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
 	if tt.Image().RGBAAt(sx, sy) != bg {
 		t.Fatal("opening Now Playing left the selection highlight visible")
 	}
@@ -155,7 +97,7 @@ func TestSidebarSelectionCrossfadesSettingsAndNowPlaying(t *testing.T) {
 		t.Fatal("hidden selection kept requesting frames")
 	}
 	a.setNowPlaying(false)
-	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
 	if tt.Image().RGBAAt(sx, sy) == bg {
 		t.Fatal("closing Now Playing did not restore the selection highlight")
 	}
