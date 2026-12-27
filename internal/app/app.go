@@ -684,6 +684,7 @@ func (a *app) suspendMainWindow() {
 	}
 	a.backdropCache.release()
 	a.dailyBackdrop.release()
+	a.art.pin("")
 	if a.win == nil {
 		return
 	}
@@ -721,6 +722,13 @@ func (a *app) resumeMainWindow() {
 
 // playerChanged keeps every window in sync, including seeks while paused.
 func (a *app) playerChanged() {
+	if tr := a.pl.Current(); tr != nil && tr.Album.PicURL != "" {
+		url := qqmusic.Sized(tr.Album.PicURL, 600)
+		a.art.pin(url)
+		a.art.get(url, artBackdrop)
+	} else {
+		a.art.pin("")
+	}
 	a.syncSongFans()
 	a.rememberCurrentTrack()
 	a.notePlayback()

@@ -37,16 +37,7 @@ func grain(pixel vec2) float {
 }
 `
 
-const flowSource = `package main
-
-var Time float
-var Alpha float
-var Top vec4
-var Foot vec4
-var Shade vec4
-var Base vec3
-` + backdropDither + backdropGrain + `
-
+const flowBody = `
 func rotate(p vec2, angle float) vec2 {
 	s := sin(angle)
 	c := cos(angle)
@@ -85,7 +76,7 @@ func fitChroma(mid vec3, delta vec3, vivid float) vec3 {
 	return mid + min(1.0, min(k.r, min(k.g, k.b)))*delta
 }
 
-func Fragment(dst vec4, pos vec2) vec4 {
+func flowColor(pos vec2) vec3 {
 	uv := pos / rectSize()
 	c := mix(Top.rgb, Foot.rgb, uv.y)
 	size := image0Size()
@@ -148,13 +139,74 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 	c = mix(c, Shade.rgb, Shade.a * smoothstep(0.62, 1.0, uv.y))
 	c = mix(c, Shade.rgb, 0.06 * smoothstep(0.25, 0.75, length(uv - vec2(0.5))))
+	return c
+}
+`
+
+const flowSource = `package main
+
+var Time float
+var Alpha float
+var Top vec4
+var Foot vec4
+var Shade vec4
+var Base vec3
+` + backdropDither + backdropGrain + flowBody + `
+func Fragment(dst vec4, pos vec2) vec4 {
+	c := flowColor(pos)
 	pixel := floor(dst.xy)
 	n := dither(pixel) + 2.0*grain(pixel)
 	return vec4(clamp(c + vec3(n / 255.0), vec3(0), vec3(1)) * Alpha, Alpha)
 }
 `
 
-var flowShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(flowSource) })
+// flowFieldSource shades the low-frequency flow field into a capped offscreen
+// canvas. Triangular 1-bit dither prevents 8-bit quantization steps before
+// flowGrainSource upsamples it and applies physical-pixel grain.
+const flowFieldSource = `package main
+
+var Time float
+var Alpha float
+var Top vec4
+var Foot vec4
+var Shade vec4
+var Base vec3
+` + backdropDither + flowBody + `
+func Fragment(dst vec4, pos vec2) vec4 {
+	c := flowColor(pos)
+	n := dither(floor(dst.xy))
+	return vec4(clamp(c + vec3(n / 255.0), vec3(0), vec3(1)), 1)
+}
+`
+
+const flowGrainSource = `package main
+` + backdropDither + backdropGrain + `
+func Fragment(dst vec4, pos vec2) vec4 {
+	uv := pos / rectSize()
+	size := image0Size()
+	c := image0Sample(clamp(uv*size, vec2(0.5), size - vec2(0.5))).rgb
+	pixel := floor(dst.xy)
+	n := dither(pixel) + 2.0*grain(pixel)
+	return vec4(clamp(c + vec3(n / 255.0), vec3(0), vec3(1)), 1)
+}
+`
+
+var (
+	flowShader      = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(flowSource) })
+	flowFieldShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(flowFieldSource) })
+	flowGrainShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(flowGrainSource) })
+)
+
+// backdropFlowMaxDim caps the low-frequency flow field pass before
+// flowGrainShader upsamples it with physical-pixel dither and grain.
+const backdropFlowMaxDim = 640
+
+func backdropFlowFieldSize(cw, ch int) (int, int) {
+	if m := max(cw, ch); m > backdropFlowMaxDim {
+		return max(1, cw*backdropFlowMaxDim/m), max(1, ch*backdropFlowMaxDim/m)
+	}
+	return cw, ch
+}
 
 // backdropFrame is how often an animated backdrop is painted while it moves.
 const backdropFrame = time.Second / 30
@@ -215,6 +267,7 @@ func (f *flowDrift) stepDrift(now time.Time, playing bool) {
 type backdropCache struct {
 	canvas *ui.Canvas
 	before *ui.Canvas // the most recently retired canvas, while it fades
+	flow   *ui.Canvas // low-resolution flow field pass when canvas exceeds backdropFlowMaxDim
 	trails []backdropTrail
 	art    *artwork
 	tint   mygostyle.Color
@@ -231,6 +284,7 @@ func (bd *backdropCache) clearFade() {
 // release drops cached backdrop canvases when Now Playing is no longer shown.
 func (bd *backdropCache) release() {
 	bd.canvas = nil
+	bd.flow = nil
 	bd.art = nil
 	bd.clearFade()
 }
@@ -262,7 +316,7 @@ func (bd *backdropCache) startFade(now time.Time) {
 	} else {
 		bd.trails = append(bd.trails, trail)
 	}
-	bd.canvas, bd.before = nil, trail.canvas
+	bd.canvas, bd.flow, bd.before = nil, nil, trail.canvas
 }
 
 type backdropLayer struct {
@@ -312,21 +366,29 @@ func (a *app) backdrop(art *artwork, tint mygostyle.Color) {
 }
 
 func (a *app) backdropWithOpacity(art *artwork, tint mygostyle.Color, opacity *ui.Memo[float32]) {
+	a.backdropDynamic(func() *artwork { return art }, func() mygostyle.Color { return tint }, opacity, nil)
+}
+
+func (a *app) backdropDynamic(artFn func() *artwork, tintFn func() mygostyle.Color, opacity *ui.Memo[float32], prewarm func() bool) {
 	c := ui.Current()
 	pl := a.pl
 	el := ui.Box().Style(fullPlaybackLayer()).PassThrough(true)
-	settings := ui.NewMemo(func() struct {
+	state := ui.NewMemo(func() struct {
+		art            *artwork
+		tint           mygostyle.Color
 		style          string
 		still, playing bool
 	} {
 		a.viewRevision()
 		return struct {
+			art            *artwork
+			tint           mygostyle.Color
 			style          string
 			still, playing bool
-		}{a.settings.backdropStyle(), c.Preferences().ReduceMotion, pl.Playing()}
+		}{artFn(), tintFn(), a.settings.backdropStyle(), c.Preferences().ReduceMotion, pl.Playing()}
 	})
 	ui.Effect(func() {
-		settings.Get()
+		state.Get()
 		if opacity != nil {
 			opacity.Get()
 		}
@@ -336,21 +398,22 @@ func (a *app) backdropWithOpacity(art *artwork, tint mygostyle.Color, opacity *u
 		alpha := float32(1)
 		if opacity != nil {
 			alpha = opacity.Peek()
-			if alpha <= 0 {
-				return
-			}
 		}
-		prefs := settings.Peek()
-		style, still := prefs.style, prefs.still
+		bd := &a.backdropCache
+		if alpha <= 0 && (prewarm == nil || !prewarm() || bd.canvas != nil) {
+			return
+		}
+		prefs := state.Peek()
+		art, tint, style, still := prefs.art, prefs.tint, prefs.style, prefs.still
 		gpu := p.Accelerated()
 		cw, ch := backdropCanvasSize(r, p.Scale())
-		bd := &a.backdropCache
 		if bd.style != style {
 			*bd = backdropCache{style: style}
 		}
 		if bd.canvas != nil {
 			if w, h := bd.canvas.Size(); w != cw || h != ch {
 				bd.canvas = nil
+				bd.flow = nil
 				bd.clearFade()
 			}
 		}
@@ -369,21 +432,43 @@ func (a *app) backdropWithOpacity(art *artwork, tint mygostyle.Color, opacity *u
 				bd.canvas = ui.NewCanvas(cw, ch)
 			}
 			bd.art, bd.tint, bd.at = art, tint, now
-			bd.canvas.Draw(p, func(cp *ui.Painter) {
-				box := ui.Rect{W: float32(cw), H: float32(ch)}
-				if bd.uniforms == nil {
-					bd.uniforms = make(map[string]any, 5)
+			if bd.uniforms == nil {
+				bd.uniforms = make(map[string]any, 6)
+			}
+			drift := float32(bd.drift)
+			if style == backdropStill {
+				// The default backdrop is the flow held still at its first frame.
+				drift = 0
+			}
+			if max(cw, ch) > backdropFlowMaxDim {
+				fw, fh := backdropFlowFieldSize(cw, ch)
+				if bd.flow != nil {
+					if w, h := bd.flow.Size(); w != fw || h != fh {
+						bd.flow = nil
+					}
 				}
-				if style == backdropStill {
-					// The default backdrop is the flow held still at its first frame.
-					drawFlowInto(cp, box, art, tint, 0, bd.uniforms)
-				} else {
-					drawFlowInto(cp, box, art, tint, float32(bd.drift), bd.uniforms)
+				if bd.flow == nil {
+					bd.flow = ui.NewCanvas(fw, fh)
 				}
-			})
+				bd.flow.Draw(p, func(cp *ui.Painter) {
+					drawFlowWithShader(cp, ui.Rect{W: float32(fw), H: float32(fh)}, art, tint, drift, 1, bd.uniforms, flowFieldShader())
+				})
+				bd.canvas.Draw(p, func(cp *ui.Painter) {
+					flowGrainShader().Draw(cp, ui.Rect{W: float32(cw), H: float32(ch)}, shader.Options{
+						Images: [4]*ui.Bitmap{bd.flow.Bitmap()},
+					})
+				})
+			} else {
+				bd.flow = nil
+				bd.canvas.Draw(p, func(cp *ui.Painter) {
+					drawFlowInto(cp, ui.Rect{W: float32(cw), H: float32(ch)}, art, tint, drift, bd.uniforms)
+				})
+			}
 		}
-		layers := bd.layers(now)
-		paintBackdropLayers(p, layers[:len(bd.trails)+1], ui.Rect{}, r, alpha)
+		if alpha > 0 {
+			layers := bd.layers(now)
+			paintBackdropLayers(p, layers[:len(bd.trails)+1], ui.Rect{}, r, alpha)
+		}
 		if len(bd.trails) > 0 {
 			p.RepaintNext()
 		}
@@ -405,6 +490,10 @@ func drawFlowInto(p *ui.Painter, r ui.Rect, art *artwork, tint mygostyle.Color, 
 // drawFlowWithAlpha paints the flow at drift seconds with alpha, for surfaces
 // such as the mobile player that crossfade directly instead of through a canvas.
 func drawFlowWithAlpha(p *ui.Painter, r ui.Rect, art *artwork, tint mygostyle.Color, drift, alpha float32, uniforms map[string]any) {
+	drawFlowWithShader(p, r, art, tint, drift, alpha, uniforms, flowShader())
+}
+
+func drawFlowWithShader(p *ui.Painter, r ui.Rect, art *artwork, tint mygostyle.Color, drift, alpha float32, uniforms map[string]any, sh *shader.Shader) {
 	if alpha <= 0 {
 		return
 	}
@@ -420,7 +509,7 @@ func drawFlowWithAlpha(p *ui.Painter, r ui.Rect, art *artwork, tint mygostyle.Co
 	uniforms["Foot"] = foot
 	uniforms["Shade"] = radixInk.Alpha(0.22)
 	uniforms["Base"] = radixGray(true, 2)
-	flowShader().Draw(p, r, shader.Options{
+	sh.Draw(p, r, shader.Options{
 		Uniforms: uniforms,
 		Images:   [4]*ui.Bitmap{blurred},
 	})

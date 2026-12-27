@@ -22,21 +22,25 @@ type nowPlayingState struct {
 	open            *ui.Signal[bool]
 	progress, shift *ui.Signal[float32]
 	held            *ui.Signal[bool]
+	animating       *ui.Signal[bool]
 	backdrop        *ui.Signal[uint64]
 }
 
 func (a *app) npReadState() *nowPlayingState {
 	if a.npView == nil {
 		a.npView = &nowPlayingState{
-			open:     ui.NewSignal(a.nowPlaying),
-			progress: ui.NewSignal(a.npT),
-			shift:    ui.NewSignal(a.npShift),
-			held:     ui.NewSignal(a.npHeld),
-			backdrop: ui.NewSignal(uint64(0)),
+			open:      ui.NewSignal(a.nowPlaying),
+			progress:  ui.NewSignal(a.npT),
+			shift:     ui.NewSignal(a.npShift),
+			held:      ui.NewSignal(a.npHeld),
+			animating: ui.NewSignal(false),
+			backdrop:  ui.NewSignal(uint64(0)),
 		}
 	}
 	return a.npView
 }
+
+func (a *app) npTransitioning() bool { return a.npReadState().animating.Get() }
 
 func (a *app) npOpenFlag() bool { return a.npReadState().open.Get() }
 
@@ -48,6 +52,9 @@ func (a *app) setNowPlaying(on bool) {
 	}
 	a.nowPlaying = on
 	if a.npView != nil {
+		if a.pl != nil && a.pl.Current() != nil && (on && a.npT < 1 || !on && a.npT > 0) {
+			a.npView.animating.Set(true)
+		}
 		a.npView.open.Set(on)
 	}
 	a.sig.nowPlaying = on
@@ -105,7 +112,7 @@ func (a *app) nowPlayingLayer() {
 		return a.settings.backdropStyle()
 	}, func(style, _ string) {
 		if style == backdropStill || style == backdropFlow {
-			go flowShader()
+			go prewarmMainShaders()
 		}
 	})
 	open := func() bool { return a.npOpenFlag() && hasTrack.Get() }
@@ -138,12 +145,26 @@ func (a *app) nowPlayingLayer() {
 			}
 		}
 	})
-	ui.Watch(func() ui.Point {
-		return ui.Point{X: clamp01(progress.Get()), Y: shift.Get()}
-	}, func(value, _ ui.Point) {
-		a.npT, a.npShift = value.X, value.Y
+	ui.Watch(func() struct {
+		p, shift float32
+		open     bool
+		held     bool
+	} {
+		return struct {
+			p, shift float32
+			open     bool
+			held     bool
+		}{clamp01(progress.Get()), shift.Get(), open(), np.held.Get()}
+	}, func(value, _ struct {
+		p, shift float32
+		open     bool
+		held     bool
+	}) {
+		a.npT, a.npShift = value.p, value.shift
 		np.progress.Set(a.npT)
 		np.shift.Set(a.npShift)
+		animating := value.open && (value.p < 1 || value.shift != 0 || value.held) || !value.open && value.p > 0
+		np.animating.Set(animating)
 	})
 	ui.Show(func() bool {
 		return hasTrack.Get() && (open() || np.progress.Get() > 0)
@@ -357,7 +378,7 @@ func (a *app) nowPlayingView() {
 					mygostyle.Scale(1+0.3*(1-p)),
 				)
 			})).PassThrough(true).Children(func() {
-			ui.DynamicOn(background.Get, func(art *artwork) { a.backdropWithOpacity(art, ui.Untrack(tint), bloomOpacity) })
+			a.backdropDynamic(background.Get, tint, bloomOpacity, func() bool { return a.npOpen })
 		})
 		ui.Column().Style(fullPlaybackLayer(), mygostyle.Padding(topBar(), 0, 0, 0)).Children(func() {
 			type layout struct {
@@ -1188,17 +1209,26 @@ func (a *app) timedLinesWithBrowse(scroll ui.Element, lines []lyrics.Line, appea
 	originalLang := layout.Peek().lang
 	hasTranslation := slices.ContainsFunc(lines, func(l lyrics.Line) bool { return l.Translation != "" })
 	columnGap := lyricColumnGap(a.mobile)
+	rowLayout := mygostyle.Dynamic(func() mygostyle.Attr {
+		if a.mobile {
+			return a.mobileLyricRowStyle(hasTranslation)
+		}
+		st := layout.Get()
+		return mygostyle.Of(mygostyle.Padding(lyricRowPadding(st.size), 0), mygostyle.Gap(max(3, st.size*0.14)))
+	})
+	format := mygostyle.Dynamic(func() mygostyle.Attr {
+		st := layout.Get()
+		return mygostyle.Of(mygostyle.Font(st.font), mygostyle.FontSize(st.size), mygostyle.FontWeight(mygostyle.Weight(st.weight)),
+			mygostyle.LineHeight(st.lineHeight), mygostyle.LetterSpacing(-0.4))
+	})
+	transFormat := mygostyle.Dynamic(func() mygostyle.Attr {
+		st := layout.Get()
+		return mygostyle.Of(mygostyle.Font(st.translationFont), mygostyle.FontSize(st.translationSize))
+	})
 	scroll.Children(func() {
 		ui.Column().Style(mygostyle.Gap(columnGap)).Children(func() {
 			for i, l := range lines {
-				line := ui.ButtonBase().Key(i).Style(mygostyle.Direction(mygostyle.Vertical), mygostyle.Align(mygostyle.Start),
-					mygostyle.Dynamic(func() mygostyle.Attr {
-						if a.mobile {
-							return a.mobileLyricRowStyle(hasTranslation)
-						}
-						st := layout.Get()
-						return mygostyle.Of(mygostyle.Padding(lyricRowPadding(st.size), 0), mygostyle.Gap(max(3, st.size*0.14)))
-					})).FocusRing(false).Label(l.Text)
+				line := ui.ButtonBase().Key(i).Style(mygostyle.Direction(mygostyle.Vertical), mygostyle.Align(mygostyle.Start), rowLayout).FocusRing(false).Label(l.Text)
 				rows[i] = line
 				active := ui.NewMemo(func() bool { return i == current.Get() })
 				on := active.Get
@@ -1221,13 +1251,25 @@ func (a *app) timedLinesWithBrowse(scroll ui.Element, lines []lyrics.Line, appea
 				}, ui.Animation{Duration: 380 * time.Millisecond, NonMotion: true})
 				scale := ui.Spring(func() float32 { return 0.93 + 0.07*b2f(on()) },
 					ui.SpringOptions{Duration: 520 * time.Millisecond, Bounce: 0.08})
-				line.Style(mygostyle.Origin(0, 0.5), mygostyle.Scale(scale.Get), ui.LiveOpacity(fade))
+				near := ui.NewMemo(func() bool {
+					if browse.Get() {
+						return true
+					}
+					cur := current.Get()
+					if cur < 0 {
+						return i < 16
+					}
+					d := i - cur
+					return d >= -8 && d <= 10
+				})
+				line.Style(ui.LiveOpacity(fade), mygostyle.Dynamic(func() mygostyle.Attr {
+					// Keep offscreen lyric rows unposed so ScrollView culls them on first paint.
+					if !near.Get() {
+						return mygostyle.Attr{}
+					}
+					return mygostyle.Of(mygostyle.Origin(0, 0.5), mygostyle.Scale(scale.Get()))
+				}))
 				line.Children(func() {
-					format := mygostyle.Dynamic(func() mygostyle.Attr {
-						st := layout.Get()
-						return mygostyle.Of(mygostyle.Font(st.font), mygostyle.FontSize(st.size), mygostyle.FontWeight(mygostyle.Weight(st.weight)),
-							mygostyle.LineHeight(st.lineHeight), mygostyle.LetterSpacing(-0.4))
-					})
 					if l.Timed && len(l.Words) > 0 {
 						var textBuf strings.Builder
 						for _, wd := range l.Words {
@@ -1252,10 +1294,7 @@ func (a *app) timedLinesWithBrowse(scroll ui.Element, lines []lyrics.Line, appea
 						ui.Text(l.Text).Lang(originalLang).Style(format, mygostyle.TextColor(white))
 					}
 					if l.Translation != "" {
-						ui.Text(l.Translation).Style(mygostyle.Dynamic(func() mygostyle.Attr {
-							st := layout.Get()
-							return mygostyle.Of(mygostyle.Font(st.translationFont), mygostyle.FontSize(st.translationSize))
-						}), mygostyle.FontWeight(600), mygostyle.TextColor(white.Alpha(0.7)))
+						ui.Text(l.Translation).Style(transFormat, mygostyle.FontWeight(600), mygostyle.TextColor(white.Alpha(0.7)))
 					}
 				})
 				line.OnClick(func() {
