@@ -6,6 +6,8 @@ import "github.com/egoist/mygo"
 
 func guardTaskbarLyricsCoverInput(d *taskbarLyrics) error { return nil }
 
+func styleTaskbarControls(w *mygo.Window) {}
+
 func placeTaskbarLyricsCover(w *mygo.Window, p taskbarLyricsPlacement) error { return nil }
 
 func startTaskbarLyricsMonitor(deliver func(taskbarLyricsPositions)) func()   { return func() {} }

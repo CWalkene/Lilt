@@ -68,7 +68,7 @@ func TestPaidPlayAccess(t *testing.T) {
 		t.Fatal("guest access")
 	}
 	a.profile = &qqmusic.Profile{UserID: 9}
-	for _, level := range []qqmusic.Membership{qqmusic.MembershipUnknown, qqmusic.MembershipGreen, qqmusic.MembershipSuper, qqmusic.MembershipFree} {
+	for _, level := range []qqmusic.Membership{qqmusic.MembershipUnknown, qqmusic.MembershipGreen, qqmusic.MembershipSuper, qqmusic.MembershipMusicPack, qqmusic.MembershipFree} {
 		a.membership = membershipState{userID: 9, level: level, loaded: true}
 		if a.canPlay(&tr) != (level != qqmusic.MembershipFree) {
 			t.Errorf("level %s", level)
@@ -86,5 +86,15 @@ func TestPaidPlayAccess(t *testing.T) {
 	a.purchased[purchasedAlbums] = d
 	if !a.canPlay(&tr) {
 		t.Fatal("owned album blocked")
+	}
+
+	unavailable := qqmusic.Track{ID: 3, Unavailable: true}
+	localUnavailable := localPlayableTrack(unavailable)
+	a.membership = membershipState{userID: 9, level: qqmusic.MembershipSuper, loaded: true}
+	if a.canPlay(&unavailable) {
+		t.Fatal("unavailable catalog track was playable for paid account")
+	}
+	if !a.canPlay(&localUnavailable) {
+		t.Fatal("local copy of unavailable track was blocked")
 	}
 }

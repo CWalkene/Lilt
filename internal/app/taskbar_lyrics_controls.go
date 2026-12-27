@@ -265,6 +265,9 @@ func (d *taskbarLyrics) openControls() {
 	w.OnReadyToShow(func() {
 		if d.controls == w {
 			d.controlsReady = true
+			if d.controlsOpen && d.visible && !d.a.quitting {
+				styleTaskbarControls(w)
+			}
 			d.showControls()
 		}
 	})

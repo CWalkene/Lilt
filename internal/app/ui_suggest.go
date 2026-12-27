@@ -285,6 +285,7 @@ func (a *app) openSuggestion(sg suggestion, q string) {
 		r.kind = qqmusic.SearchSongs
 		if d := a.searches[r]; d != nil {
 			d.pinned = sg.track
+			a.resolvePinnedTrack(d, sg.track)
 		}
 		return
 	}
