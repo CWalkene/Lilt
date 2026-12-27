@@ -12,8 +12,6 @@ const scrollHoverQuiet = 100 * time.Millisecond
 const listHoverGlideDuration = 175 * time.Millisecond
 const rowHoverRevealDelay = 0
 const rowHoverFadeDuration = time.Nanosecond
-const glidePosEpsilon = 0.05
-const glideVelEpsilon = 2.0
 
 func rowHoverReveal(row ui.Element, hovered func() bool) func() bool {
 	return func() bool { return row.FocusVisible() || hovered() }
@@ -109,41 +107,6 @@ func (t *hoverGlideTarget) background(row ui.Element, p palette, playing, allowH
 	return hovered
 }
 
-type hoverGlideAxis struct {
-	pos, vel float64
-}
-
-func (a *hoverGlideAxis) set(v float32) {
-	a.pos = float64(v)
-	a.vel = 0
-}
-
-// step advances a critically damped spring analytically toward target, keeping
-// velocity across retargets so sweeping between rows never stalls or resets.
-func (a *hoverGlideAxis) step(target float32, omega, dt float64) bool {
-	t := float64(target)
-	d0 := a.pos - t
-	if math.Abs(d0) <= glidePosEpsilon && math.Abs(a.vel) <= glideVelEpsilon {
-		a.pos = t
-		a.vel = 0
-		return false
-	}
-	if dt > 0 {
-		e := math.Exp(-omega * dt)
-		c2 := a.vel + omega*d0
-		d := (d0 + c2*dt) * e
-		v := (a.vel - omega*c2*dt) * e
-		if math.Abs(d) <= glidePosEpsilon && math.Abs(v) <= glideVelEpsilon {
-			a.pos = t
-			a.vel = 0
-			return false
-		}
-		a.pos = t + d
-		a.vel = v
-	}
-	return true
-}
-
 func hoverGlide(ui.Element, s.Color, float32, time.Duration, float32, float32) *hoverGlideTarget {
 	return &hoverGlideTarget{}
 }
@@ -154,55 +117,29 @@ type menuHoverRow struct {
 }
 
 func menuHoverGlide(container ui.Element, fill s.Color, radius float32) *ui.Signal[menuHoverRow] {
-	c := ui.Current()
 	current := ui.NewSignal(menuHoverRow{})
-	var x, y, w, h hoverGlideAxis
-	var lastPaint time.Time
-	var shown, moving bool
-	omega := 6.64 / listHoverGlideDuration.Seconds()
 	ui.Effect(func() {
 		current.Get()
 		container.Repaint()
 	})
 	container.Draw(func(p *ui.Painter, r ui.Rect) {
 		target := current.Peek()
-		if !target.row.Valid() {
-			shown, moving = false, false
+		if !target.active || !target.row.Valid() {
 			return
 		}
 		bounds, row := container.LayoutBounds(), target.row.LayoutBounds()
 		if row.W <= 0 || row.H <= 0 {
 			return
 		}
-		tx, ty := row.X-bounds.X, row.Y-bounds.Y
-		now := p.Now()
-		if !shown || c.Preferences().ReduceMotion {
-			x.set(tx)
-			y.set(ty)
-			w.set(row.W)
-			h.set(row.H)
-			shown, moving = true, false
-		} else {
-			dt := 0.0
-			if moving {
-				dt = min(0.05, max(0, now.Sub(lastPaint).Seconds()))
-			}
-			mx, my := x.step(tx, omega, dt), y.step(ty, omega, dt)
-			mw, mh := w.step(row.W, omega, dt), h.step(row.H, omega, dt)
-			moving = mx || my || mw || mh
+		pill := ui.Rect{
+			X: r.X + row.X - bounds.X,
+			Y: r.Y + row.Y - bounds.Y,
+			W: row.W,
+			H: row.H,
 		}
-		lastPaint = now
-		if moving {
-			p.RepaintNext()
-		}
-		if target.active {
-			p.Clip(r, 0, func() {
-				pill := ui.Rect{X: r.X + tx, Y: r.Y + ty, W: float32(w.pos), H: float32(h.pos)}
-				p.Transform(ui.Matrix{A: 1, D: 1, X: float32(x.pos) - tx, Y: float32(y.pos) - ty}, func() {
-					p.Fill(pill, fill, radius)
-				})
-			})
-		}
+		p.Clip(r, 0, func() {
+			p.Fill(pill, fill, radius)
+		})
 	})
 	return current
 }

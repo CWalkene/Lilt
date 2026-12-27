@@ -156,7 +156,7 @@ func TestStageStyleMenuDismissal(t *testing.T) {
 	}
 }
 
-// Moving across the stage style menu slides one shared highlight capsule across styles and sparks without committing.
+// Moving across the stage style menu switches the highlight immediately across styles and sparks without committing.
 func TestStageStyleMenuHoverGlide(t *testing.T) {
 	a, tt, _ := playingApp()
 	a.nowPlaying, a.npPane = true, paneStage
@@ -178,12 +178,16 @@ func TestStageStyleMenuHoverGlide(t *testing.T) {
 	}
 	rest := tt.Image()
 	tt.MoveTo(ui.Point{X: from.X + 20, Y: from.Y + from.H/2})
-	tt.Advance(400 * time.Millisecond)
-	tt.MoveTo(ui.Point{X: to.X + 20, Y: to.Y + to.H/2})
+	assertHoverShown(t, tt, rest, from)
 	assertHoverHidden(t, tt, rest, to)
-	assertHoverGlides(t, tt, rest, from, to)
+
+	tt.MoveTo(ui.Point{X: to.X + 20, Y: to.Y + to.H/2})
+	assertHoverHidden(t, tt, rest, from)
+	assertHoverShown(t, tt, rest, to)
+
 	tt.MoveTo(ui.Point{X: sparks.X + 20, Y: sparks.Y + sparks.H/2})
-	assertHoverGlides(t, tt, rest, to, sparks)
+	assertHoverHidden(t, tt, rest, to)
+	assertHoverShown(t, tt, rest, sparks)
 	if !tt.Focused("火花") || a.settings.StageStyle != "" || a.settings.StageSparks {
 		t.Fatalf("hover changed committed stage settings: style=%q sparks=%v", a.settings.StageStyle, a.settings.StageSparks)
 	}

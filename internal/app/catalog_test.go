@@ -781,7 +781,7 @@ func TestDisplaySongsKeepsEnrichedPinnedRecord(t *testing.T) {
 	})
 }
 
-// Desktop search suggestions glide one shared highlight capsule on both pointer hover and keyboard navigation.
+// Desktop search suggestions switch their highlight immediately on pointer hover and keyboard navigation.
 func TestSearchSuggestionsHoverGlide(t *testing.T) {
 	old := searchSuggest
 	searchSuggest = func(context.Context, string) (qqmusic.Suggestions, error) { return qqmusic.Suggestions{}, nil }
@@ -820,14 +820,23 @@ func TestSearchSuggestionsHoverGlide(t *testing.T) {
 	// Capture rest colors while queryRow holds the initial highlight; albumRow and artistRow are at rest.
 	rest := tt.Image()
 	tt.MoveTo(ui.Point{X: albumRow.X + 20, Y: albumRow.Y + albumRow.H/2})
-	tt.Advance(400 * time.Millisecond)
-	tt.MoveTo(ui.Point{X: artistRow.X + 20, Y: artistRow.Y + artistRow.H/2})
+	assertHoverShown(t, tt, rest, albumRow)
 	assertHoverHidden(t, tt, rest, artistRow)
-	assertHoverGlides(t, tt, rest, albumRow, artistRow)
 
-	// Keyboard Up glides back to the album suggestion and Enter opens it.
+	tt.MoveTo(ui.Point{X: artistRow.X + 20, Y: artistRow.Y + artistRow.H/2})
+	assertHoverHidden(t, tt, rest, albumRow)
+	assertHoverShown(t, tt, rest, artistRow)
+	if tt.FrameRequested() {
+		t.Fatal("suggestion hover kept requesting animation frames")
+	}
+
+	// Keyboard Up moves immediately back to the album suggestion and Enter opens it.
 	tt.Key(0, ui.KeyUp)
-	assertHoverGlides(t, tt, rest, artistRow, albumRow)
+	assertHoverHidden(t, tt, rest, artistRow)
+	assertHoverShown(t, tt, rest, albumRow)
+	if tt.FrameRequested() {
+		t.Fatal("keyboard suggestion highlight kept requesting animation frames")
+	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if a.route != (route{page: pageAlbum, id: 8}) {
