@@ -140,6 +140,10 @@ func (a *app) searchDesktopHeader() {
 }
 
 func (a *app) searchHistory() {
+	if a.mobile {
+		a.mobileSearchHistory()
+		return
+	}
 	p := a.pal
 	history := a.settings.SearchHistory
 	hot := a.hotSearches.items
@@ -191,11 +195,7 @@ func (a *app) searchHistory() {
 					})
 				}
 			})
-			bottom := float32(12)
-			if a.mobile {
-				bottom = a.mobileSearchHistoryBottom()
-			}
-			scroll := ui.ScrollView().Key(state).TrackScroll(state).ScrollbarStyle(bar).Style(s.Grow(1), s.MinHeight(0), s.Padding(0, bar.TrackWidth, bottom, 0))
+			scroll := ui.ScrollView().Key(state).TrackScroll(state).ScrollbarStyle(bar).Style(s.Grow(1), s.MinHeight(0), s.Padding(0, bar.TrackWidth, 12, 0))
 			allowHover := scrollHoverAllowed(scroll, state.Y)
 			scroll.Children(func() {
 				bindRow := func(row ui.Element) {
@@ -210,9 +210,6 @@ func (a *app) searchHistory() {
 		})
 	}
 	padding := s.Padding(pageGap, pagePad-12, playerBarHeight, pagePad-12)
-	if a.mobile {
-		padding = a.mobileSearchHistoryPadding()
-	}
 	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), padding, s.Gap(30)).Children(func() {
 		if len(history) > 0 && (!tabs || !a.hotSearches.selected) {
 			panel(false)

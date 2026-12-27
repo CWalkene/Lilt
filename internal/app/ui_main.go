@@ -104,6 +104,7 @@ func (a *app) mainView() {
 		a.loginDialog()
 		a.signOutDialog()
 		a.playlistNameDialog()
+		a.playlistEditorDialog()
 		a.deletePlaylistDialog()
 		a.batchConfirmDialog()
 	})
@@ -146,7 +147,7 @@ func (a *app) shortcuts() {
 		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyA, guard(func() {
-		if !a.login.open && !a.signOutOpen && !a.naming.open && !a.deleting.open &&
+		if !a.login.open && !a.signOutOpen && !a.naming.open && !a.playlistEditor.open && !a.deleting.open &&
 			!a.selectionConfirmOpen() && !a.nowPlaying && !a.queueOpen &&
 			!a.searchBox.Focused() && !a.settingsPane.FocusWithin() &&
 			!a.lyricsSizeOpen && !a.lyricsSizeTrigger.Focused() &&

@@ -1,5 +1,5 @@
 diff --git a/window.go b/window.go
-index a366d4cf81d7f64500b0d3b40fcaed6ae4be651a..458a273437a7c05e667ceb107597c184f937c5cd 100644
+index 5403b15..4b72bf2 100644
 --- a/window.go
 +++ b/window.go
 @@ -267,6 +267,7 @@ type WindowOptions struct {
@@ -25,7 +25,7 @@ index a366d4cf81d7f64500b0d3b40fcaed6ae4be651a..458a273437a7c05e667ceb107597c184
  	SaveWindowStates(states map[string]WindowState) error
  }
  
-@@ -456,8 +457,9 @@ type Window struct {
+@@ -462,8 +463,9 @@ type Window struct {
  	documentEdited  bool
  	// stateKey is WindowOptions.StateKey; stateTimer captures the state
  	// once it settled. Main thread only.
@@ -37,7 +37,7 @@ index a366d4cf81d7f64500b0d3b40fcaed6ae4be651a..458a273437a7c05e667ceb107597c184
  	// devSlot is the place, from 1, of a window without a stateKey in
  	// what mygo dev keeps of the windows (restoreDevWindow), 0 for none.
  	// Main thread only.
-@@ -1087,7 +1089,7 @@ func (w *Window) Destroy() { onMain(w.destroy) }
+@@ -1098,7 +1100,7 @@ func (w *Window) Destroy() { onMain(w.destroy) }
  
  func (w *Window) destroy() {
  	if n := w.native; n != nil {
@@ -46,7 +46,7 @@ index a366d4cf81d7f64500b0d3b40fcaed6ae4be651a..458a273437a7c05e667ceb107597c184
  		n.Close()
  		// Backends report Closed synchronously, but be defensive.
  		(&windowHandler{w}).Closed()
-@@ -1165,6 +1167,9 @@ func (w *Window) Hide() {
+@@ -1176,6 +1178,9 @@ func (w *Window) Hide() {
  		if w.native == nil || !w.native.IsVisible() {
  			return
  		}
@@ -56,7 +56,7 @@ index a366d4cf81d7f64500b0d3b40fcaed6ae4be651a..458a273437a7c05e667ceb107597c184
  		w.native.Hide()
  		fire(&w.onHide)
  	})
-@@ -2466,7 +2471,7 @@ func (h *windowHandler) ShouldClose() bool {
+@@ -2492,7 +2497,7 @@ func (h *windowHandler) ShouldClose() bool {
  	e := &CloseEvent{Window: h.w, Quitting: App.quitting}
  	fire1(&h.w.onClose, e)
  	if !e.prevented {
@@ -65,7 +65,7 @@ index a366d4cf81d7f64500b0d3b40fcaed6ae4be651a..458a273437a7c05e667ceb107597c184
  	}
  	return !e.prevented
  }
-@@ -2564,9 +2569,16 @@ func (h *windowHandler) ThumbButtonClicked(id int) {
+@@ -2590,9 +2595,16 @@ func (h *windowHandler) ThumbButtonClicked(id int) {
  	}
  }
  
@@ -86,7 +86,7 @@ index a366d4cf81d7f64500b0d3b40fcaed6ae4be651a..458a273437a7c05e667ceb107597c184
  func (h *windowHandler) Maximized()         { h.w.stateChanged(); fire(&h.w.onMaximize) }
  func (h *windowHandler) Unmaximized()       { h.w.stateChanged(); fire(&h.w.onUnmaximize) }
 diff --git a/window_state.go b/window_state.go
-index a213f4d6372929c5cef6f6af1a8d134f35a23275..3554fc5ab2d524a32c37bc3864f8492a630f84a5 100644
+index a213f4d..3554fc5 100644
 --- a/window_state.go
 +++ b/window_state.go
 @@ -19,8 +19,8 @@ import (
@@ -181,7 +181,7 @@ index a213f4d6372929c5cef6f6af1a8d134f35a23275..3554fc5ab2d524a32c37bc3864f8492a
  	saveWindowStates()
  }
 diff --git a/window_state_js.go b/window_state_js.go
-index 6829637353893109ad18cb75ce1a947b4fc2c4cd..2f62db85c87f1307f9f034492df37d8dd8d14d28 100644
+index 6829637..2f62db8 100644
 --- a/window_state_js.go
 +++ b/window_state_js.go
 @@ -21,4 +21,6 @@ func (w *Window) restoreDevWindow(p *platform.WindowOptions, native uintptr) {}
@@ -194,7 +194,7 @@ index 6829637353893109ad18cb75ce1a947b4fc2c4cd..2f62db85c87f1307f9f034492df37d8d
 +func (w *Window) saveState() {}
 diff --git a/window_state_settle_test.go b/window_state_settle_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..d51d75e73e13aebfb8ba980fbebe479d10373097
+index 0000000..d51d75e
 --- /dev/null
 +++ b/window_state_settle_test.go
 @@ -0,0 +1,60 @@

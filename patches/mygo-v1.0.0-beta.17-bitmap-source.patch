@@ -1,8 +1,8 @@
 diff --git a/ui/bitmap.go b/ui/bitmap.go
-index fc5daba7e0e340b5848d14c83e93c55c700eb886..2fbc09d4e25f1ef0928a960efd8c7dde238cfbc3 100644
+index f38e8c5..f023ba3 100644
 --- a/ui/bitmap.go
 +++ b/ui/bitmap.go
-@@ -59,6 +59,18 @@ func weakOf[T any, P interface {
+@@ -60,6 +60,18 @@ func weakOf[T any, P interface {
  	}
  }
  
@@ -21,7 +21,7 @@ index fc5daba7e0e340b5848d14c83e93c55c700eb886..2fbc09d4e25f1ef0928a960efd8c7dde
  // DecodeBitmapScaled decodes as DecodeBitmap, to a bitmap no longer on
  // either side than maxSide pixels: a list of thumbnails of photos holds
  // the memory of its thumbnails, not of its photos. It does not enlarge.
-@@ -141,18 +153,23 @@ func shrinkTo(s *scene.Image, w, h int) *scene.Image {
+@@ -190,18 +202,23 @@ func shrinkRow(out, pix []byte, width, rows int) {
  // decodeImage decodes the bytes to a premultiplied RGBA bitmap, upright
  // as a JPEG's EXIF orientation says.
  func decodeImage(data []byte) (*scene.Image, error) {
