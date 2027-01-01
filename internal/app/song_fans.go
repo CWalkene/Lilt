@@ -49,7 +49,7 @@ func (a *app) loadSongFans() {
 	go func() {
 		defer cancel()
 		show, err := fetch(ctx, id)
-		a.post(func() {
+		a.postPlayback(func() {
 			if a.quitting || a.songFans.id != id || a.songFans.gen != gen {
 				return
 			}

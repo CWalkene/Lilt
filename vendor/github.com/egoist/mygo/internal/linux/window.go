@@ -116,9 +116,13 @@ type window struct {
 	layerAt *platform.Point
 	// overlay tells that the layer surface is an always-on-top window
 	// (initOverlay), which never takes the keyboard by itself. layerWaits
-	// tells that it showed inactive, taking the keyboard at the first press.
-	overlay    bool
-	layerWaits bool
+	// tells that it showed inactive or blurred and takes the keyboard at
+	// the first press. layerRestore tells that Blur set keyboardNone on an
+	// active layer surface and restores keyboardOnDemand once the
+	// compositor drops focus (layerBlurred).
+	overlay      bool
+	layerWaits   bool
+	layerRestore bool
 
 	// grantPending holds the web view's navigations until WebKit's network
 	// process knows of its page, after the page took a web process
@@ -127,6 +131,10 @@ type window struct {
 
 	closed       bool
 	programmatic bool
+	movable      bool
+	minimizable  bool
+	maximizable  bool
+	motifSet     bool
 	keepAbove    bool
 	skipTaskbar  bool
 	sticky       bool
@@ -184,14 +192,15 @@ type window struct {
 	relayout bool
 	previous [2]int32
 	// framed tells that the window manager framed the window that shows,
-	// and frame is its frame as last seen, once seenFrame is set (see
-	// frameExtents). X11 only.
-	framed, seenFrame bool
-	frame             extents
-	state             uint32
-	minW, minH        int32
-	maxW, maxH        int32
-	aspect            float64
+	// frameKnown tells that _NET_FRAME_EXTENTS was read for it since it
+	// showed, and frame is its frame as last seen, once seenFrame is set
+	// (see frameExtents). X11 only.
+	framed, frameKnown, seenFrame bool
+	frame                         extents
+	state                         uint32
+	minW, minH                    int32
+	maxW, maxH                    int32
+	aspect                        float64
 
 	// captureMuted tells, by platform.CaptureKind, the capture that
 	// SetCaptureState muted, until it stops, which SetAudioMuted mutes
@@ -267,7 +276,10 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	styleOnce(windowCSS)
 	styleOnceAt(windowShapeCSS, priorityUser)
 	b.nextID++
-	w := &window{b: b, id: b.nextID, h: h, opts: o, autoHideMenu: o.AutoHideMenu}
+	w := &window{
+		b: b, id: b.nextID, h: h, opts: o, autoHideMenu: o.AutoHideMenu,
+		movable: o.Movable, minimizable: o.Minimizable, maximizable: o.Maximizable,
+	}
 	w.x, w.y = int32(o.X), int32(o.Y)
 	data := ptr(w.id)
 
@@ -350,7 +362,7 @@ func (w *window) newToplevel() {
 	o := w.opts
 	w.win = gtkWindowNew()
 	gtkWindowSetChild(w.win, w.box)
-	gtkWindowSetTitle(w.win, cs(o.Title))
+	gtkWindowSetTitle(w.win, textCS(o.Title))
 	if o.Panel {
 		w.initLayer() // before anything realizes the window
 	} else if overlayWindow(o) {
@@ -384,12 +396,27 @@ func (w *window) newToplevel() {
 	}
 }
 
-// gtkWindow returns the GtkWindow of the window, or of the window a
-// flyout's popover is in, which GTK's calls of windows take: a popover is
-// none. It is 0 for a popover without a parent window.
-func (w *window) gtkWindow() ptr {
-	if t := w.toplevel(); !t.popover {
-		return t.win
+// exportableWindow returns the GtkWindow of w (or its nearest open
+// ancestor) that GTK's portal-backed dialogs can export via xdg-foreign
+// on Wayland (zxdg_exporter_v2.export_toplevel requires an xdg_toplevel
+// surface). A flyout's GtkPopover is not a GtkWindow, and a
+// wlr-layer-shell surface (w.layer) has the layer role instead of
+// xdg_toplevel, so exporting it triggers a fatal Wayland protocol error.
+// Returns 0 when w is nil, closed, or has no open ordinary toplevel
+// ancestor.
+func (w *window) exportableWindow() ptr {
+	for cur, seen := w, 0; cur != nil && !cur.closed && seen < 16; seen++ {
+		if !cur.popover && !cur.layer {
+			return cur.win
+		}
+		if cur.opts == nil {
+			return 0
+		}
+		p, ok := cur.opts.Parent.(*window)
+		if !ok || p == cur {
+			return 0
+		}
+		cur = p
 	}
 	return 0
 }
@@ -477,6 +504,7 @@ func (w *window) cleanup() {
 		return
 	}
 	w.closeWebViews()
+	w.endLayerMove()
 	w.closed = true
 	w.schemeRequests.close()
 	delete(w.b.windows, w.id)
@@ -517,7 +545,7 @@ func (w *window) SetTitle(title string) {
 		w.opts.Title = title
 		return
 	}
-	gtkWindowSetTitle(w.win, cs(title))
+	gtkWindowSetTitle(w.win, textCS(title))
 }
 
 func (w *window) Title() string {
@@ -569,7 +597,7 @@ func (w *window) frameExtents() extents {
 	}
 	if id := w.xid(); id != 0 && w.framed && gtkWidgetGetMapped(w.win) {
 		if f, ok := xFrameExtents(id); ok {
-			w.frame, w.seenFrame = f, true
+			w.frame, w.frameKnown, w.seenFrame = f, true, true
 			const special = stateMaximized | stateFullscreen | stateTiled | stateIconified
 			if !w.undecorated() && w.state&special == 0 {
 				w.b.frames[resizable] = f
@@ -584,6 +612,22 @@ func (w *window) frameExtents() extents {
 		return extents{}
 	}
 	return w.b.frames[resizable]
+}
+
+// awaitingFrame reports whether a decorated X11 window that is showing
+// is still waiting for the window manager's real _NET_FRAME_EXTENTS.
+// Until those arrive, frameExtents returns a placeholder (zero on the
+// app's first window), and an early layout or ConfigureNotify before
+// reparenting must not mark the bounds request complete.
+func (w *window) awaitingFrame() bool {
+	if !w.b.onX11 || w.popover || w.frameKnown || w.undecorated() {
+		return false
+	}
+	const special = stateMaximized | stateFullscreen | stateTiled | stateIconified
+	if w.state&special != 0 {
+		return false
+	}
+	return xSupportsFrameExtents()
 }
 
 // contentInsets returns where the content is inside the window GTK sizes:
@@ -885,23 +929,62 @@ func (w *window) SetResizable(v bool) {
 		gtkWindowSetDefaultSize(w.win, width, height)
 	}
 	gtkWindowSetResizable(w.win, v)
+	w.applyX11MotifFunctions()
 	if w.controls != nil {
 		w.layoutControls() // with a maximize button or without
 	}
 }
 
-func (w *window) IsResizable() bool   { return !w.popover && gtkWindowGetResizable(w.win) }
-func (w *window) SetMovable(bool)     {}
-func (w *window) IsMovable() bool     { return true }
-func (w *window) SetMinimizable(bool) {}
-func (w *window) IsMinimizable() bool { return !w.opts.Panel && !w.popover }
-func (w *window) SetMaximizable(bool) {}
-func (w *window) IsMaximizable() bool { return w.IsResizable() && !w.opts.Panel }
+func (w *window) IsResizable() bool { return !w.popover && gtkWindowGetResizable(w.win) }
+
+func (w *window) SetMovable(v bool) {
+	if w.popover {
+		return
+	}
+	w.movable = v
+	if !v {
+		w.dragPending = false
+		if w.layerMove != nil && w.layerMove.edge < 0 {
+			w.layerMove = nil
+		}
+	}
+	w.applyX11MotifFunctions()
+}
+
+func (w *window) IsMovable() bool { return !w.popover && w.movable }
+
+func (w *window) SetMinimizable(v bool) {
+	if w.popover {
+		return
+	}
+	w.minimizable = v
+	w.applyX11MotifFunctions()
+	if w.controls != nil {
+		w.layoutControls() // with a minimize button or without
+	}
+}
+
+func (w *window) IsMinimizable() bool { return !w.popover && w.minimizable }
+
+func (w *window) SetMaximizable(v bool) {
+	if w.popover {
+		return
+	}
+	w.maximizable = v
+	w.applyX11MotifFunctions()
+	if w.controls != nil {
+		w.layoutControls() // with a maximize button or without
+	}
+}
+
+func (w *window) IsMaximizable() bool { return w.IsResizable() && w.maximizable }
+
 func (w *window) SetClosable(v bool) {
 	if w.popover {
 		return
 	}
 	gtkWindowSetDeletable(w.win, v)
+	w.applyX11MotifFunctions()
 	if w.controls != nil {
 		w.layoutControls() // with a close button or without
 	}
@@ -998,7 +1081,7 @@ func (w *window) willShow() {
 	if gtkWidgetGetVisible(w.win) {
 		return
 	}
-	w.framed = false // until the window manager frames it again
+	w.framed, w.frameKnown = false, false // until the window manager frames it again
 	if !w.b.windowManager(w.win) {
 		return
 	}
@@ -1019,6 +1102,7 @@ func (w *window) Hide() {
 		w.hideFlyout()
 		return
 	}
+	w.layerRestore = false
 	gtkWidgetSetVisible(w.win, false)
 	w.leaveFlyout()
 }
@@ -1062,7 +1146,11 @@ func (w *window) presentFocused() {
 	gtkWindowPresent(w.win)
 }
 
-func (w *window) Blur() {}
+func (w *window) Blur() {
+	if w.layer {
+		w.layerBlur()
+	}
+}
 func (w *window) IsFocused() bool {
 	if !w.opts.Focusable {
 		return false
@@ -1249,9 +1337,11 @@ func (w *window) applyX11Hints(hintsOnly bool) {
 	if w.skipTaskbar {
 		xlib.setSkipTaskbar(s, true)
 	}
-	if o.Panel {
-		xSetMotifFunctions(id, mwmFuncResize|mwmFuncMove|mwmFuncClose)
+	if !w.takesKeyboard() {
+		xSetInput(id, false)
+		xDropProtocol(id, "WM_TAKE_FOCUS")
 	}
+	w.applyX11MotifFunctions()
 	if o.Center {
 		w.Center()
 	} else if position {
@@ -1314,7 +1404,9 @@ func (w *window) x11Mapped(id uint64) {
 	}
 	if !w.takesKeyboard() {
 		xSetInput(id, false)
+		xDropProtocol(id, "WM_TAKE_FOCUS")
 	}
+	w.applyX11MotifFunctions()
 	w.applyX11Hints(true)
 }
 
@@ -1324,6 +1416,14 @@ func (w *window) x11Mapped(id uint64) {
 func (w *window) keepX11Input() {
 	if id := w.xid(); id != 0 && !w.popover && !w.closed && !w.takesKeyboard() {
 		xSetInput(id, false)
+	}
+}
+
+// keepX11Protocols removes WM_TAKE_FOCUS from WM_PROTOCOLS for a window
+// that never takes the keyboard, if GDK writes WM_PROTOCOLS anew.
+func (w *window) keepX11Protocols() {
+	if id := w.xid(); id != 0 && !w.popover && !w.closed && !w.takesKeyboard() {
+		xDropProtocol(id, "WM_TAKE_FOCUS")
 	}
 }
 
@@ -1463,7 +1563,7 @@ func (w *window) SetWindowButtonsTheme(string) {}
 // press free to reach the page as a double click. Decorated windows
 // observe no motion on the page, so they move at once.
 func (w *window) StartDrag() {
-	if !w.press.hasPressed || w.popover {
+	if !w.press.hasPressed || !w.IsMovable() || w.state&stateFullscreen != 0 {
 		return
 	}
 	if !w.undecorated() {
@@ -1476,6 +1576,9 @@ func (w *window) StartDrag() {
 // beginMove has the window manager move the window with the pointer from
 // the last press.
 func (w *window) beginMove() {
+	if !w.IsMovable() {
+		return
+	}
 	s := w.gdkSurface()
 	if s == 0 {
 		return
@@ -1491,8 +1594,8 @@ func (w *window) checkDragStart(x, y float64, state uint32) bool {
 	if !w.dragPending {
 		return false
 	}
-	if state&(1<<8) == 0 { // GDK_BUTTON1_MASK
-		// The button went up without the pointer moving.
+	if !w.IsMovable() || state&(1<<8) == 0 { // GDK_BUTTON1_MASK
+		// The button went up without the pointer moving, or moving was disabled.
 		w.dragPending = false
 		return false
 	}
@@ -1505,8 +1608,9 @@ func (w *window) checkDragStart(x, y float64, state uint32) bool {
 	if w.layer {
 		// The compositor moves toplevels only: a layer surface follows the
 		// pointer itself.
-		w.startLayerMove(-1)
-		return w.moveLayer(x, y, state)
+		w.startLayerMove(-1, x, y)
+		w.applyLayerMove(int(math.Round(x-w.press.x)), int(math.Round(y-w.press.y)))
+		return true
 	}
 	w.beginMove()
 	return false
@@ -1725,7 +1829,7 @@ func (w *window) HasShadow() bool { return !w.undecorated() || w.csd }
 func (w *window) TitleBarDoubleClicked() {
 	if w.IsMaximized() {
 		w.Unmaximize()
-	} else {
+	} else if w.IsMaximizable() {
 		w.Maximize()
 	}
 }
@@ -1761,7 +1865,10 @@ func (w *window) pressed(event ptr, x, y float64) {
 	w.press.device = gdkEventGetDevice(event)
 	w.press.x, w.press.y = x, y
 	w.press.hasPressed = true
-	w.layerMove = nil
+	w.endLayerMove()
+	if w.layer && w.b != nil {
+		w.b.ensureRelPointer(w.press.device)
+	}
 	w.forgetPress()
 	w.press.event = gdkEventRef(event)
 }
@@ -1837,8 +1944,30 @@ func (w *window) webEvent(event ptr) bool {
 		return false
 	case gdkButtonPress, gdkMotionNotify:
 		return w.edgeEvent(event, typ)
+	case gdkButtonRelease:
+		return w.edgeRelease(event)
+	case gdkGrabBroken:
+		w.dragPending = false
+		w.endLayerMove()
+		return false
 	}
 	return false
+}
+
+// edgeRelease finishes an active layer move or resize when button 1 goes up,
+// reporting whether the release belongs to an edge resize whose press
+// edgeEvent took from the content.
+func (w *window) edgeRelease(event ptr) bool {
+	if w.host != nil || gdkButtonEventGetButton(event) != 1 {
+		return false
+	}
+	w.dragPending = false
+	if w.layerMove == nil {
+		return false
+	}
+	resizing := w.layerMove.edge >= 0
+	w.endLayerMove()
+	return resizing
 }
 
 // edgeEvent sees a press or the pointer's motion over the window's content
@@ -1878,7 +2007,7 @@ func (w *window) edgeEvent(event ptr, typ int32) bool {
 		case w.press.button != 1:
 		case w.layer:
 			// As a move: the compositor resizes toplevels only.
-			w.startLayerMove(edge)
+			w.startLayerMove(edge, sx, sy)
 		default:
 			if s := w.gdkSurface(); s != 0 {
 				gdkToplevelBeginResize(s, edge, w.press.device, int32(w.press.button), sx, sy, w.press.time)
@@ -2036,7 +2165,7 @@ func initWindowCallbacks() {
 	})
 	cbActive = purego.NewCallback(func(win, pspec, data ptr) {
 		w := b().window(data)
-		if w == nil {
+		if w == nil || !w.takesKeyboard() {
 			return
 		}
 		if gtkWindowIsActive(w.win) {
@@ -2050,6 +2179,7 @@ func initWindowCallbacks() {
 			return
 		}
 		w.altAlone = false
+		w.layerBlurred()
 		w.h.Blurred()
 		if w.trayFlyout() && w.flyout.Focusable && w.modalChild() == nil {
 			w.dismissFlyout(false)
@@ -2137,8 +2267,11 @@ func (w *window) atRequested() bool {
 	if id == 0 {
 		return false
 	}
-	x, y, ok := xOrigin(id)
 	f := w.frameExtents()
+	if w.awaitingFrame() || f != w.requestFrame {
+		return false
+	}
+	x, y, ok := xOrigin(id)
 	return ok && x-f.left == int32(r.X) && y-f.top == int32(r.Y)
 }
 
@@ -2178,7 +2311,11 @@ func (w *window) askMove(id uint64, x, y int32) {
 // Bounds then tells where the window is, as GTK 3 and Chromium take the
 // window manager's configure notify for the window's bounds.
 func (w *window) placedByWM() bool {
-	return w.b.onX11 && w.answered && !w.placeAgain
+	if !w.b.onX11 || !w.answered || w.placeAgain {
+		return false
+	}
+	f := w.frameExtents()
+	return !w.awaitingFrame() && (w.requested == nil || f == w.requestFrame)
 }
 
 // xConfigured takes an X11 configure notify of the window, the window
@@ -2193,6 +2330,9 @@ func (w *window) xConfigured(synthetic bool, serial uint64) {
 	}
 	if r := w.requested; r != nil {
 		f := w.frameExtents()
+		if w.awaitingFrame() {
+			return
+		}
 		if old := w.requestFrame; f != old {
 			// The window manager framed the window otherwise than
 			// expected as it placed it. It positions the frame, so the
@@ -2208,6 +2348,9 @@ func (w *window) xConfigured(synthetic bool, serial uint64) {
 				r.Width, r.Height = int(rw+f.left+f.right), int(rh+f.top+f.bottom)
 				w.requestFrame, w.previous = f, [2]int32{w.width, w.height}
 				gtkWindowSetDefaultSize(w.win, rw, rh)
+				if gtkWidgetGetWidth(w.win) == 0 {
+					w.relayout = true
+				}
 			}
 		}
 		rw, rh := w.size()

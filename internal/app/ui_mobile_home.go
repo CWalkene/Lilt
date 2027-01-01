@@ -361,7 +361,7 @@ func (a *app) mobileDailyCard(width float32) {
 						})
 						return
 					}
-					ui.Icon(iconPlay).Style(s.Width(13), s.Height(13), s.Margin(0, 0, 0, 2))
+					ui.Icon(iconPlay).Style(s.Width(13), s.Height(13))
 				})
 			})
 			play.OnClick(func() {
@@ -388,23 +388,7 @@ func (a *app) mobileRadioCard(width float32) {
 		s.Align(s.Stretch), s.Justify(s.SpaceBetween), s.TextColor(radixPaper), s.Overflow(s.Clip),
 		s.Background(base),
 	)
-	tint := ui.NewMemo(func() s.Color {
-		a.viewRevision()
-		a.artRevision()
-		if !strings.HasPrefix(pl.Radio(), "fm:") {
-			return s.Color{}
-		}
-		tr := pl.Current()
-		if tr == nil {
-			return s.Color{}
-		}
-		art := a.art.get(qqmusic.Sized(tr.Album.PicURL, 240), artTint)
-		if art == nil || art.failed || !art.tint.IsSet() {
-			return s.Color{}
-		}
-		return art.tint
-	})
-	card.OnClick(a.action(func() {
+	card.OnClick(a.playbackAction(func() {
 		switch {
 		case !strings.HasPrefix(pl.Radio(), "fm:"):
 			a.playFM()
@@ -415,18 +399,13 @@ func (a *app) mobileRadioCard(width float32) {
 		}
 	}))
 	card.Children(func() {
-		backdrop := ui.Box().PassThrough(true).Style(fullPlaybackLayer()).Draw(func(p *ui.Painter, r ui.Rect) {
-			sky := radixCyan9.Mix(white, 0.34)
-			azure := radixBlue9.Mix(radixPurple9, 0.20)
-			ground := base
-			if t := tint.Peek(); t.IsSet() {
-				ground = ground.Mix(t, 0.14)
-				sky = sky.Mix(t, 0.12)
-			}
+		sky := radixCyan9.Mix(white, 0.34)
+		azure := radixBlue9.Mix(radixPurple9, 0.20)
+		ui.Box().PassThrough(true).Style(fullPlaybackLayer()).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.FillGradient(r, ui.LinearGradient{Angle: 122, Stops: []ui.GradientStop{
-				{Color: ground.Mix(sky, 0.34), At: 0},
-				{Color: ground, At: 0.52},
-				{Color: ground.Mix(azure, 0.38), At: 1},
+				{Color: base.Mix(sky, 0.34), At: 0},
+				{Color: base, At: 0.52},
+				{Color: base.Mix(azure, 0.38), At: 1},
 			}}, mobileHeroRadius)
 			p.FillRadialGradient(r, ui.RadialGradient{
 				Center: ui.Point{X: 0.84, Y: 0.16}, Radius: 170,
@@ -438,15 +417,49 @@ func (a *app) mobileRadioCard(width float32) {
 			}, mobileHeroRadius)
 			p.Border(r, white.Alpha(0.22), 1, mobileHeroRadius)
 		})
-		ui.Effect(func() {
-			tint.Get()
-			backdrop.Repaint()
-		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(7), s.Height(36), s.MinWidth(0)).Children(func() {
-			ui.Icon(iconRadio).Style(s.Width(19), s.Height(19), s.TextColor(white.Alpha(0.92)))
+			winW := ui.Current().Size().Peek().Width
+			showIcon := winW >= 340
+			ui.ButtonBase().Label("切换电台模式").Style(
+				s.Height(40), s.Margin(0, 0, 0, -8), s.Padding(0, 8), s.Gap(4), s.Radius(999), s.Align(s.Center),
+				s.TextColor(white), s.Pressed(s.Background(white.Alpha(0.16))),
+				ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true}),
+			).OnClick(a.playbackAction(a.mobileOpenFMChoices)).Children(func() {
+				// Keep the chevron visible before the strip is swiped on narrow phones.
+				if showIcon {
+					ui.Icon(iconRadio).Style(s.Width(17), s.Height(17), s.NoShrink(true), s.TextColor(white.Alpha(0.92)))
+				}
+				ui.Text(func() string {
+					a.viewRevision()
+					if scene := a.fmDisplayScene(); scene.Mode != qqmusic.FMDefault {
+						return scene.Name
+					}
+					return "默认"
+				}).Style(s.FontSize(13), s.FontWeight(600), s.SingleLine(true), s.MaxWidth(max(44, width-112)), s.Ellipsis("…"))
+				ui.Icon(iconDown).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(white.Alpha(0.84)))
+			})
 			ui.Box().Style(s.Grow(1))
-			ui.Box().Style(s.Width(34), s.Height(34), s.Radius(999), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(white.Alpha(0.18)), s.BorderWidth(1), s.BorderColor(white.Alpha(0.16))).Children(func() {
+			play := ui.ButtonBase().Style(
+				s.Width(34), s.Height(34), s.Radius(999), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+				s.Background(white.Alpha(0.18)), s.BorderWidth(1), s.BorderColor(white.Alpha(0.16)),
+				s.Pressed(s.Background(white.Alpha(0.28)), s.Scale(0.92)),
+				ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}),
+			)
+			play.Label(func() string {
+				a.viewRevision()
+				if strings.HasPrefix(pl.Radio(), "fm:") && pl.Playing() && pl.Current() != nil {
+					return "暂停电台"
+				}
+				return "播放电台"
+			})
+			play.OnClick(a.playbackAction(func() {
+				if strings.HasPrefix(pl.Radio(), "fm:") && pl.Current() != nil {
+					pl.TogglePlay()
+					return
+				}
+				a.playFM()
+			}))
+			play.Children(func() {
 				ui.DynamicOn(func() int {
 					a.viewRevision()
 					if strings.HasPrefix(pl.Radio(), "fm:") && pl.Playing() && pl.Current() != nil {
@@ -456,6 +469,16 @@ func (a *app) mobileRadioCard(width float32) {
 				}, func(state int) {
 					if state == 1 {
 						ui.Box().Style(s.Width(13), s.Height(12)).Draw(func(p *ui.Painter, r ui.Rect) {
+							if p.Preferences().ReduceMotion {
+								heights := [4]float32{0.45, 0.90, 0.62, 0.78}
+								w := float32(2.2)
+								gap := (r.W - w*4) / 3
+								for i, frac := range heights {
+									h := r.H * frac
+									p.Fill(ui.Rect{X: r.X + float32(i)*(w+gap), Y: r.Y + r.H - h, W: w, H: h}, white, w/2)
+								}
+								return
+							}
 							lv, live := pl.Levels()
 							a.radioBars.step(p.Now(), lv, live)
 							drawBars(p, r, &a.radioBars, 4, white, 2.2)
@@ -465,7 +488,7 @@ func (a *app) mobileRadioCard(width float32) {
 						})
 						return
 					}
-					ui.Icon(iconPlay).Style(s.Width(13), s.Height(13), s.Margin(0, 0, 0, 2))
+					ui.Icon(iconPlay).Style(s.Width(13), s.Height(13))
 				})
 			})
 		})
@@ -474,7 +497,7 @@ func (a *app) mobileRadioCard(width float32) {
 			ui.Text(func() string {
 				a.viewRevision()
 				switch {
-				case strings.HasPrefix(a.radioStarting, "fm:"):
+				case strings.HasPrefix(a.radioStarting(), "fm:"):
 					return "正在调频…"
 				case strings.HasPrefix(pl.Radio(), "fm:") && pl.Current() != nil:
 					tr := pl.Current()

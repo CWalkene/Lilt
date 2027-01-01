@@ -299,18 +299,26 @@ func (a *app) playShelfSong(shelf *qqmusic.SongShelf, i int) {
 	a.pl.PlayQueue(shelf.Tracks, i)
 }
 
-func (a *app) songShelfRow(shelf *qqmusic.SongShelf, i int, allowHover func() bool) {
-	p := a.pal
-	tr := &shelf.Tracks[i]
-	current := ui.NewMemo(func() bool {
+// Keep each home row mounted when the current song changes.
+func (a *app) homeTrackCurrent(tr *qqmusic.Track) *ui.Memo[bool] {
+	return ui.NewMemo(func() bool {
 		a.viewRevision()
 		cur := a.pl.Current()
 		return cur != nil && cur.ID == tr.ID
 	})
-	playing := ui.NewMemo(func() bool {
+}
+
+func (a *app) songShelfRow(shelf *qqmusic.SongShelf, i int, allowHover func() bool) {
+	p := a.pal
+	tr := &shelf.Tracks[i]
+	current := a.homeTrackCurrent(tr)
+	playing := func() bool {
+		if !current.Get() {
+			return false
+		}
 		a.viewRevision()
-		return current.Get() && a.pl.Playing()
-	})
+		return a.pl.Playing()
+	}
 	row := ui.Row().Style(style.Height(76), style.Padding(6), style.Gap(3), style.Radius(8), style.Align(style.Center)).ContextMenu(a.songItems(tr, 0))
 	hovered := (*hoverGlideTarget)(nil).background(row, p, current.Get, allowHover)
 	row.Children(func() {
@@ -323,13 +331,12 @@ func (a *app) songShelfRow(shelf *qqmusic.SongShelf, i int, allowHover func() bo
 		b.Children(func() {
 			coverSlot := ui.Box().Style(style.Width(48), style.Height(48)).Style(style.Radius(6))
 			overlayAlpha := ui.AnimateTo(func() float32 {
-				on, cur := revealed(), current.Get()
-				return b2f(cur || (on && a.canPlay(tr)))
+				return b2f(current.Get() || (revealed() && a.canPlay(tr)))
 			}, ui.Animation{Duration: rowHoverFadeDuration})
 			coverSlot.Children(func() {
 				a.coverFill(tr.Album.PicURL, 120, 6)
 				ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.Background(radixBlack(5)), ui.LiveOpacity(overlayAlpha)).PassThrough(true).Children(func() {
-					ui.DynamicOn(playing.Get, func(on bool) {
+					ui.DynamicOn(playing, func(on bool) {
 						if on {
 							a.nowPlayingBars(radixPaper)
 						} else {

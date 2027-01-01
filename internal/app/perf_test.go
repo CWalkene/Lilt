@@ -283,6 +283,50 @@ func framesAt(a *app, tt *ui.Tester, pos time.Duration) int {
 	return tt.Stats().Frames - before
 }
 
+// Seeks and player callbacks used to remount the home catalog and discard keyboard focus.
+func TestHomePlaybackKeepsCatalog(t *testing.T) {
+	a := songShelfApp()
+	a.pl.Cue(a.daily)
+	a.sessionDue = true
+	a.pl.Changed = a.playerChanged
+	a.postFn = func(fn func()) { fn() }
+	tt := ui.NewTester(a.view, 1200, 800)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	shelf := &a.songShelves.shelves[0]
+	next := "下一组歌曲：" + shelf.Title
+	if err := tt.Focus(next); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	before := tt.Stats()
+	a.pl.Seek(42 * time.Second)
+	tt.Frame()
+	a.postPlayback(func() { a.pl.Seek(43 * time.Second) })
+	tt.Frame()
+	if !tt.HasExactText(clock(43*time.Second)) || !tt.Focused(next) {
+		t.Fatal("playback update failed to advance the clock while keeping shelf focus")
+	}
+	if made := tt.Stats().Made - before.Made; made > 10 {
+		t.Fatalf("two seeks created %d nodes on the home page", made)
+	}
+}
+
+// Measure one seek and the following home frame with populated recommendation shelves.
+func BenchmarkHomePlaybackSeek(b *testing.B) {
+	a := songShelfApp()
+	a.pl.Cue(a.daily)
+	tt := ui.NewTester(a.view, 1200, 800)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		a.pl.Seek(time.Duration(i%180) * time.Second)
+		tt.Frame()
+	}
+}
+
 // Now Playing asks for frames only as fast as what it shows changes. The
 // Tester runs timers as it settles a frame, so this counts only what does
 // not change for a while: a frame log of the app (MYGO_FRAME_STATS) measures
@@ -615,10 +659,7 @@ func TestNowPlayingExpandDiscardsStaleTrackComments(t *testing.T) {
 	}
 
 	// Let track A's in-flight request finish mid-expand of track B: it must be discarded.
-	commentsRevBefore := uint64(0)
-	if a.commentsChanges != nil {
-		commentsRevBefore = a.commentsChanges.Peek()
-	}
+	commentsRevBefore := a.commentsChanges.Peek()
 	close(releaseA)
 	select {
 	case done := <-posted:
@@ -626,7 +667,7 @@ func TestNowPlayingExpandDiscardsStaleTrackComments(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("stale track A callback did not post")
 	}
-	if a.commentsChanges != nil && a.commentsChanges.Peek() != commentsRevBefore {
+	if a.commentsChanges.Peek() != commentsRevBefore {
 		t.Fatalf("discarded track A response bumped commentsChanges from %d to %d", commentsRevBefore, a.commentsChanges.Peek())
 	}
 	if a.comments.track != trackB.ID || a.comments.loaded {
@@ -1306,7 +1347,91 @@ func newTestApp() *app {
 	a.art = newArtCache(func(func()) {})
 	a.pl = player.New(func(func()) {})
 	a.pl.CanPlay = a.canPlay
-	a.pl.Changed = a.refreshView
+	a.pl.Changed = a.refreshBindings
 	a.pl.SetVolume(0.5)
 	return a
+}
+
+// Playback used to discard the entire list, including its focus and locate button.
+func TestPlaybackKeepsTrackList(t *testing.T) {
+	for _, name := range []string{"playlist", "search", "mobile"} {
+		t.Run(name, func(t *testing.T) {
+			a, tt := playbackListFixture(name)
+			defer tt.Close()
+			tracks := a.songShelves.shelves[0].Tracks
+			state := &a.pageState().tracks
+			mount := state.mount
+			if mount == 0 {
+				t.Fatal("missing list")
+			}
+			before := tt.Stats().Made
+			a.pl.Seek(10 * time.Second)
+			tt.Frame()
+			if n := tt.Stats().Made - before; n > 15 {
+				t.Fatalf("seek created %d nodes", n)
+			}
+			for _, i := range []int{29, 1} {
+				a.pl.Cue(tracks[i:])
+				a.refreshBindings()
+				tt.Frame()
+				tt.Advance(time.Second)
+				if _, ok := tt.Find("定位当前歌曲"); ok != (i == 29) {
+					t.Fatalf("locate button visible=%v for index %d", ok, i)
+				}
+			}
+			if state.mount != mount {
+				t.Fatal("playback replaced the list")
+			}
+			tracks[0].Name = "更新后的歌曲"
+			a.refreshView()
+			tt.Frame()
+			if !tt.HasText(tracks[0].Name) {
+				t.Fatal("metadata refresh left a stale row")
+			}
+		})
+	}
+}
+
+func playbackListFixture(name string) (*app, *ui.Tester) {
+	a := songShelfApp()
+	tracks := a.songShelves.shelves[0].Tracks
+	a.pl.Cue(tracks)
+	w, h := float32(1200), float32(800)
+	if name == "mobile" || name == "mobileHome" {
+		a.mobile = true
+		w, h = 390, 844
+	}
+	switch name {
+	case "search":
+		a.route = route{page: pageSearch, query: "歌曲", kind: qqmusic.SearchSongs}
+		a.searches[a.route] = &searchData{res: qqmusic.SearchResult{Songs: tracks}, page: paged{loaded: true}}
+	case "daily":
+		a.daily = tracks
+		a.route = route{page: pageDaily}
+	case "playlist", "mobile":
+		a.playlists[42] = &qqmusic.Playlist{ID: 42, Name: "测试歌单", Tracks: tracks, TrackCount: len(tracks)}
+		a.route = route{page: pagePlaylist, id: 42}
+	}
+	tt := ui.NewTester(a.view, w, h)
+	tt.Advance(time.Second)
+	return a, tt
+}
+
+// Measure seeking with populated desktop and mobile pages.
+func BenchmarkCatalogPlaybackSeek(b *testing.B) {
+	for _, name := range []string{"playlist", "search", "daily", "mobile", "mobileHome"} {
+		b.Run(name, func(b *testing.B) {
+			a, tt := playbackListFixture(name)
+			defer tt.Close()
+			before := tt.Stats().Made
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := range b.N {
+				a.pl.Seek(time.Duration(i%180) * time.Second)
+				tt.Frame()
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(tt.Stats().Made-before)/float64(b.N), "nodes/op")
+		})
+	}
 }

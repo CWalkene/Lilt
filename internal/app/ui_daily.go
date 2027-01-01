@@ -38,6 +38,10 @@ func (a *app) dailyArt(now time.Time, size float32) {
 	})
 }
 
+type dailyPlayback struct {
+	ours, playing bool
+}
+
 // dailyCard leads the home page: the day's songs, glowing in a multi-cover
 // mesh aura glass backdrop. The first cover is a sleeve with its record
 // peeking out, the next two behind it; on wide pages the first picks are
@@ -61,13 +65,11 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 	card.OnHover(pointer.Set)
 	hover := ui.NewMemo(func() bool { return pointer.Get() && allowHover() })
 	hovered := hover.Get
-	dailyState := ui.NewMemo(func() [2]bool {
+	playback := ui.NewMemo(func() dailyPlayback {
 		a.viewRevision()
-		o, p := a.dailyPlaying()
-		return [2]bool{o, p}
+		ours, playing := a.dailyPlaying()
+		return dailyPlayback{ours, playing}
 	})
-	ours := func() bool { return dailyState.Get()[0] }
-	playing := func() bool { return dailyState.Get()[1] }
 
 	art := ui.NewMemo(func() [3]*artwork {
 		a.artRevision()
@@ -98,10 +100,11 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 	}))
 	lit := ui.AnimateTo(func() float32 {
 		in := hovered()
+		state := playback.Get()
 		switch {
-		case playing():
+		case state.playing:
 			return 1
-		case ours():
+		case state.ours:
 			return 0.55
 		case in:
 			return 0.35
@@ -113,7 +116,7 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 	// plays.
 	out := ui.AnimateTo(func() float32 {
 		in := hovered()
-		if ours() {
+		if playback.Get().ours {
 			return 1
 		}
 		return 0.6 * b2f(in)
@@ -124,7 +127,7 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 		background := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
 			in := hover.Peek()
 			reduced := p.Preferences().ReduceMotion
-			isPlaying := dailyState.Peek()[1]
+			isPlaying := playback.Peek().playing
 			turn := 0.0
 			if !reduced {
 				if isPlaying {
@@ -148,7 +151,7 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 		ui.Effect(func() {
 			still()
 			hovered()
-			dailyState.Get()
+			playback.Get()
 			out.Get()
 			lit.Get()
 			art.Get()
@@ -167,7 +170,7 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 				ui.Spans(dailyArtistSpans(songs)).Style(style.FontSize(13), style.TextColor(white.Alpha(0.78)),
 					style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…"))
 				ui.Row().Style(style.Gap(10), style.Margin(16, 0, 0, 0)).Children(func() {
-					a.dailyPlayButton(songs, ours, playing)
+					a.dailyPlayButton(songs, playback)
 				})
 			})
 			if showPicks {
@@ -578,7 +581,7 @@ func dailyDateCapsule(now time.Time) ui.Element {
 
 // dailyPlayButton plays the day's songs; while they play it says so, its
 // bars dancing, and pauses them; paused, it goes on.
-func (a *app) dailyPlayButton(songs []qqmusic.Track, ours, playing func() bool) {
+func (a *app) dailyPlayButton(songs []qqmusic.Track, playback *ui.Memo[dailyPlayback]) {
 	ink := radixSage(false, 12)
 	b := ui.ButtonBase().Style(
 		style.MinWidth(96), style.Height(40), style.Padding(0, 20), style.Gap(6), style.Radius(999),
@@ -588,24 +591,23 @@ func (a *app) dailyPlayButton(songs []qqmusic.Track, ours, playing func() bool) 
 	b.OnHover(hover.Set).Style(style.Background(white), style.Hover(style.Background(radixSage(false, 3)), style.Scale(1.03)),
 		style.Pressed(style.Scale(0.97)), ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}))
 	label := func() string {
-		isPlaying, isOurs, isHover := playing(), ours(), hover.Get()
+		state := playback.Get()
 		switch {
-		case isPlaying && isHover:
+		case state.playing && hover.Get():
 			return "暂停播放"
-		case isPlaying:
+		case state.playing:
 			return "正在播放"
-		case isOurs:
+		case state.ours:
 			return "继续播放"
 		}
 		return "播放"
 	}
 	b.Label(label)
 	b.Children(func() {
-		ui.DynamicOn(func() [2]bool {
-			isPlaying, isHover := playing(), hover.Get()
-			return [2]bool{isPlaying && !isHover, isPlaying}
-		}, func(st [2]bool) {
-			if st[0] {
+		ui.DynamicOn(func() bool {
+			return playback.Get().playing && !hover.Get()
+		}, func(bars bool) {
+			if bars {
 				accent := a.pal.accent
 				ui.Box().Style(style.Width(18), style.Height(13)).Draw(func(p *ui.Painter, r ui.Rect) {
 					lv, live := a.pl.Levels()
@@ -616,17 +618,18 @@ func (a *app) dailyPlayButton(songs []qqmusic.Track, ours, playing func() bool) 
 					}
 				})
 			} else {
-				icon := iconPlay
-				if st[1] {
-					icon = iconPause
-				}
-				ui.Icon(icon).Style(style.Width(18), style.Height(18))
+				ui.Icon(func() *ui.SVG {
+					if playback.Get().playing {
+						return iconPause
+					}
+					return iconPlay
+				}).Style(style.Width(18), style.Height(18))
 			}
 		})
 		ui.Text(label).Style(style.FontSize(14), style.FontWeight(600), style.SingleLine(true))
 	})
 	b.OnClick(func() {
-		if o, _ := a.dailyPlaying(); o {
+		if ours, _ := a.dailyPlaying(); ours {
 			a.pl.TogglePlay()
 		} else {
 			a.pl.PlayQueue(songs, 0)
@@ -648,18 +651,13 @@ func (a *app) dailyPicks(songs []qqmusic.Track, allowHover func() bool) {
 			if !a.canPlay(tr) {
 				row.Disabled(true).Style(ui.LiveOpacity(0.42))
 			}
-			current := ui.NewMemo(func() bool {
-				a.viewRevision()
-				cur := a.pl.Current()
-				return cur != nil && cur.ID == tr.ID
-			})
+			current := a.homeTrackCurrent(tr)
 			hovered := glide.background(row, p, current.Get, allowHover)
 			revealed := rowHoverReveal(row, hovered)
 			row.Children(func() {
 				slot := ui.Box().Style(style.Width(18), style.Height(18)).Style(style.Align(style.Center), style.Justify(style.Center))
 				playAlpha := ui.AnimateTo(func() float32 {
-					on, cur := revealed(), current.Get()
-					return b2f(!cur && on && a.canPlay(tr))
+					return b2f(!current.Get() && revealed() && a.canPlay(tr))
 				}, ui.Animation{Duration: rowHoverFadeDuration})
 				slot.Children(func() {
 					ui.DynamicOn(current.Get, func(on bool) {

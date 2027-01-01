@@ -1,5 +1,5 @@
 diff --git a/internal/gpu/d3d11/d3d11.go b/internal/gpu/d3d11/d3d11.go
-index 0afce84..bdf018b 100644
+index b7040718..f45f217e 100644
 --- a/internal/gpu/d3d11/d3d11.go
 +++ b/internal/gpu/d3d11/d3d11.go
 @@ -13,10 +13,12 @@ package d3d11
@@ -24,7 +24,7 @@ index 0afce84..bdf018b 100644
  )
  
  var procDCompositionCreateDevice = syscall.NewLazyDLL(device.SystemDir() + `\dcomp.dll`).NewProc("DCompositionCreateDevice")
-@@ -289,6 +293,7 @@ type texture struct {
+@@ -288,6 +292,7 @@ type texture struct {
  	w, h      int
  	gen, ver  uint64
  	lastFrame uint64
@@ -32,7 +32,7 @@ index 0afce84..bdf018b 100644
  	// source belongs to uploads of RGBA images. Holding it weakly lets
  	// an idle renderer recognize textures that cannot be used again.
  	source weak.Pointer[scene.Image]
-@@ -420,7 +425,9 @@ type Renderer struct {
+@@ -419,7 +424,9 @@ type Renderer struct {
  	images      map[uint64]*texture
  	video       videoState
  	frame       uint64
@@ -42,7 +42,7 @@ index 0afce84..bdf018b 100644
  	// idle tells that TrimIdle gave back what frames took, since the
  	// last frame drawn (sharedDevice.idle).
  	idle bool
-@@ -508,18 +515,43 @@ func New(hwnd uintptr) (*Renderer, error) { return newRenderer(hwnd, false, fals
+@@ -514,18 +521,43 @@ func New(hwnd uintptr) (*Renderer, error) { return newRenderer(hwnd, false, fals
  // through DirectComposition, premultiplied by their alpha, over what is
  // behind the window's content: in a window without a redirection bitmap
  // (WS_EX_NOREDIRECTIONBITMAP), its system backdrop, as Mica.
@@ -88,7 +88,7 @@ index 0afce84..bdf018b 100644
  	}
  	d, err := acquire()
  	if err != nil {
-@@ -1034,7 +1066,7 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
+@@ -1040,7 +1072,7 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
  			img.Uploaded()
  		}
  	}
@@ -97,7 +97,7 @@ index 0afce84..bdf018b 100644
  	return t.srv
  }
  
-@@ -1204,6 +1236,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
+@@ -1210,6 +1242,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
  	if err != nil {
  		return false, err
  	}
@@ -105,7 +105,7 @@ index 0afce84..bdf018b 100644
  	var part *gpu.Part
  	r.redrew = redrewWhole
  	if r.ctx1 != 0 {
-@@ -1215,6 +1248,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
+@@ -1221,6 +1254,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
  				r.redrew = redrewNothing
  				r.diff.Remember(s)
  				r.pipelines.Remember()
@@ -113,7 +113,7 @@ index 0afce84..bdf018b 100644
  				return false, nil
  			}
  			part, r.redrew = &r.part, redrewPart
-@@ -1225,6 +1259,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
+@@ -1231,6 +1265,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
  	if err := r.drawBuilt(built, &r.b, r.rtv, part); err != nil {
  		return false, err
  	}
@@ -121,7 +121,7 @@ index 0afce84..bdf018b 100644
  	if r.ctx1 != 0 {
  		r.diff.Remember(s)
  		r.pipelines.Remember()
-@@ -2256,6 +2291,10 @@ func (r *Renderer) FrameInfo() string {
+@@ -2268,6 +2303,10 @@ func (r *Renderer) FrameInfo() string {
  // multiples, and never sweep.
  const sweepEvery = 120
  
@@ -132,7 +132,7 @@ index 0afce84..bdf018b 100644
  // TrimIdle gives back what drawing frames took, once the window drew
  // nothing for a while (ui's idle pass, as Metal's and Vulkan's renderers
  // trim themselves): the textures of images, canvases, glyph atlases and
-@@ -2270,6 +2309,11 @@ func (r *Renderer) TrimIdle() {
+@@ -2282,6 +2321,11 @@ func (r *Renderer) TrimIdle() {
  		return
  	}
  	for id, t := range r.images {
@@ -144,7 +144,7 @@ index 0afce84..bdf018b 100644
  		freeTexture(t)
  		delete(r.images, id)
  	}
-@@ -2312,6 +2356,54 @@ func freeTarget(t *texture) {
+@@ -2324,6 +2368,54 @@ func freeTarget(t *texture) {
  	*t = texture{}
  }
  
@@ -199,7 +199,7 @@ index 0afce84..bdf018b 100644
  // collected reports whether t is the texture of an RGBA image collected
  // since, which no frame can draw again. Frames of video in planes have no
  // source.
-@@ -2319,14 +2411,68 @@ func (t *texture) collected() bool {
+@@ -2331,14 +2423,68 @@ func (t *texture) collected() bool {
  	return !t.bgra && t.chroma == nil && t.source.Value() == nil
  }
  
@@ -271,7 +271,7 @@ index 0afce84..bdf018b 100644
  	}
  	r.sweepShared(false)
 diff --git a/internal/gpu/d3d11/shared.go b/internal/gpu/d3d11/shared.go
-index 401cf54..c85d4d9 100644
+index 16f6da89..c51985a1 100644
 --- a/internal/gpu/d3d11/shared.go
 +++ b/internal/gpu/d3d11/shared.go
 @@ -47,8 +47,11 @@ type sharedDevice struct {
@@ -302,7 +302,7 @@ index 401cf54..c85d4d9 100644
  }
  
  // errDeviceReplaced is Render's error for a renderer whose device another
-@@ -246,6 +253,42 @@ func ownDevice() (*sharedDevice, error) {
+@@ -277,6 +284,42 @@ func ownDevice() (*sharedDevice, error) {
  		return nil, err
  	}
  	d.refs = 1
@@ -345,7 +345,7 @@ index 401cf54..c85d4d9 100644
  	return d, nil
  }
  
-@@ -259,6 +302,9 @@ func releaseDevice(d *sharedDevice) {
+@@ -290,6 +333,9 @@ func releaseDevice(d *sharedDevice) {
  	if devices.current == d {
  		devices.current = nil
  	}
@@ -355,7 +355,7 @@ index 401cf54..c85d4d9 100644
  	d.free()
  }
  
-@@ -293,8 +339,14 @@ func (d *sharedDevice) trim() {
+@@ -324,8 +370,14 @@ func (d *sharedDevice) trim() {
  
  // replaced reports whether renderers made now share another device than d.
  func (d *sharedDevice) replaced() bool {
@@ -372,7 +372,7 @@ index 401cf54..c85d4d9 100644
  
 diff --git a/internal/gpu/d3d11/transient_test.go b/internal/gpu/d3d11/transient_test.go
 new file mode 100644
-index 0000000..9a06956
+index 0000000..88861607
 --- /dev/null
 +++ b/internal/gpu/d3d11/transient_test.go
 @@ -0,0 +1,180 @@
@@ -552,12 +552,12 @@ index 0000000..9a06956
 +func transientResourceScene(images ...*scene.Image) *scene.Scene {
 +	s := &scene.Scene{Width: 64, Height: 64}
 +	for i, img := range images {
-+		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Image: img, Rect: scene.Rect{X: float32(i * 12), W: 8, H: 8}, Src: scene.Rect{W: 8, H: 8}})
++		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, ImageIdx: s.AddImage(img), Rect: scene.Rect{X: float32(i * 12), W: 8, H: 8}, Src: scene.Rect{W: 8, H: 8}})
 +	}
 +	return s
 +}
 diff --git a/internal/gpu/gl/gl.go b/internal/gpu/gl/gl.go
-index f9156de..fe235f5 100644
+index 1782cd7f..af357061 100644
 --- a/internal/gpu/gl/gl.go
 +++ b/internal/gpu/gl/gl.go
 @@ -108,6 +108,7 @@ type texture struct {
@@ -587,7 +587,7 @@ index f9156de..fe235f5 100644
  	if r.frame%120 == 0 {
  		r.sweep()
  	}
-@@ -1736,6 +1740,26 @@ func (r *Renderer) FrameInfo() string {
+@@ -1735,6 +1739,26 @@ func (r *Renderer) FrameInfo() string {
  	return r.b.Summary()
  }
  
@@ -616,7 +616,7 @@ index f9156de..fe235f5 100644
  // calls it every 120 frames.
 diff --git a/internal/gpu/mask_reuse_test.go b/internal/gpu/mask_reuse_test.go
 new file mode 100644
-index 0000000..dcec62d
+index 0000000..dcec62de
 --- /dev/null
 +++ b/internal/gpu/mask_reuse_test.go
 @@ -0,0 +1,215 @@
@@ -836,7 +836,7 @@ index 0000000..dcec62d
 +	}
 +}
 diff --git a/internal/gpu/metal/metal.go b/internal/gpu/metal/metal.go
-index 1683cf0..221f8ab 100644
+index 1683cf04..221f8ab7 100644
 --- a/internal/gpu/metal/metal.go
 +++ b/internal/gpu/metal/metal.go
 @@ -365,6 +365,7 @@ type texture struct {
@@ -891,7 +891,7 @@ index 1683cf0..221f8ab 100644
  // those of canvases gone, or transient and not drawn this frame.
  func (r *Renderer) sweep() {
 diff --git a/internal/gpu/metal/offscreen.go b/internal/gpu/metal/offscreen.go
-index 7794447..55cd263 100644
+index 77944474..55cd263f 100644
 --- a/internal/gpu/metal/offscreen.go
 +++ b/internal/gpu/metal/offscreen.go
 @@ -93,6 +93,7 @@ func (o *Offscreen) Render(s *scene.Scene) (gpu time.Duration, err error) {
@@ -903,7 +903,7 @@ index 7794447..55cd263 100644
  		gpu = time.Duration(secs * float64(time.Second))
  	})
 diff --git a/internal/gpu/transform.go b/internal/gpu/transform.go
-index 7ef4cfc..48bc8d7 100644
+index 7ef4cfc9..48bc8d73 100644
 --- a/internal/gpu/transform.go
 +++ b/internal/gpu/transform.go
 @@ -367,6 +367,7 @@ func (b *Builder) clipTexture(c *clip, shapes []scene.ClipShape) uintptr {
@@ -1037,7 +1037,7 @@ index 7ef4cfc..48bc8d7 100644
  }
 diff --git a/internal/gpu/vulkan/transient_test.go b/internal/gpu/vulkan/transient_test.go
 new file mode 100644
-index 0000000..ba6d8df
+index 0000000..ba6d8df5
 --- /dev/null
 +++ b/internal/gpu/vulkan/transient_test.go
 @@ -0,0 +1,25 @@
@@ -1067,10 +1067,10 @@ index 0000000..ba6d8df
 +	}
 +}
 diff --git a/internal/gpu/vulkan/vulkan.go b/internal/gpu/vulkan/vulkan.go
-index b1afd7d..4c4ef42 100644
+index c2967e5d..2e74d9b8 100644
 --- a/internal/gpu/vulkan/vulkan.go
 +++ b/internal/gpu/vulkan/vulkan.go
-@@ -93,6 +93,7 @@ type texture struct {
+@@ -94,6 +94,7 @@ type texture struct {
  	im, chroma *vkImage
  	ver        uint64
  	lastFrame  uint64
@@ -1078,7 +1078,7 @@ index b1afd7d..4c4ef42 100644
  }
  
  // atlasImage is the image of an atlas, and what of it it holds.
-@@ -599,7 +600,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
+@@ -617,7 +618,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
  		pix := gpu.TexturePixels(img, w, h)
  		if pix == nil {
  			if t != nil {
@@ -1087,7 +1087,7 @@ index b1afd7d..4c4ef42 100644
  				return t.im.view
  			}
  			return 0
-@@ -620,7 +621,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
+@@ -638,7 +639,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
  		t.ver = img.Version()
  		img.Uploaded()
  	}
@@ -1096,16 +1096,7 @@ index b1afd7d..4c4ef42 100644
  	return t.im.view
  }
  
-@@ -855,7 +856,7 @@ func frameScissor(sc gpu.Scissor, s *scene.Scene) gpu.Scissor {
- // with, or 0 for none.
- func (r *Renderer) batchPipe(b gpu.Batch, inst []gpu.Instance) (uintptr, error) {
- 	if b.Effect != nil {
--		return r.effectPipeline(b.Effect, effectVariantOf(inst[b.Start : b.Start+b.Count]))
-+		return r.effectPipeline(b.Effect, effectVariantOf(inst[b.Start:b.Start+b.Count]))
- 	}
- 	mode := blendOver
- 	switch {
-@@ -1317,6 +1318,7 @@ func (r *Renderer) drawFrame(s *scene.Scene, damage []image.Rectangle, known boo
+@@ -1529,6 +1530,7 @@ func (r *Renderer) drawFrame(s *scene.Scene, damage []image.Rectangle, known boo
  	}
  	r.diff.Remember(s)
  	r.pipelines.Remember()
@@ -1113,7 +1104,7 @@ index b1afd7d..4c4ef42 100644
  	return nil
  }
  
-@@ -1418,8 +1420,7 @@ func (r *Renderer) sweepIfDue() {
+@@ -1630,8 +1632,7 @@ func (r *Renderer) sweepIfDue() {
  	}
  }
  
@@ -1123,7 +1114,7 @@ index b1afd7d..4c4ef42 100644
  func (r *Renderer) sweep() {
  	for key, t := range r.images {
  		if r.frame-t.lastFrame > 240 {
-@@ -1428,6 +1429,18 @@ func (r *Renderer) sweep() {
+@@ -1640,6 +1641,18 @@ func (r *Renderer) sweep() {
  			delete(r.images, key)
  		}
  	}
@@ -1143,10 +1134,10 @@ index b1afd7d..4c4ef42 100644
  		if c := t.canvas.Value(); c == nil || c.Transient && t.lastFrame != r.frame {
  			r.drop(t.im)
 diff --git a/internal/scene/scene.go b/internal/scene/scene.go
-index 35a08eb..3416989 100644
+index 82a4cc95..1faab5ff 100644
 --- a/internal/scene/scene.go
 +++ b/internal/scene/scene.go
-@@ -542,10 +542,10 @@ type Image struct {
+@@ -602,10 +602,10 @@ type Image struct {
  	// PixVersion is the version Pix holds.
  	Scene      *Scene
  	PixVersion uint64

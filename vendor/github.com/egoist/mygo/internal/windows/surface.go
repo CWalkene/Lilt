@@ -22,6 +22,7 @@ const surfaceClass = "MyGoSurface"
 var (
 	imm32 = systemDLL("imm32.dll")
 
+	procGetCapture            = user32.NewProc("GetCapture")
 	procSetCapture            = user32.NewProc("SetCapture")
 	procSetCursor             = user32.NewProc("SetCursor")
 	procBeginPaint            = user32.NewProc("BeginPaint")
@@ -245,11 +246,16 @@ type surface struct {
 	// (webview_embed.go): placed are where the content shows them, and
 	// stacked those shown, in the order of their visuals. webHover is the
 	// web view under the pointer, and webCapture the one a press went to,
-	// which gets the mouse until the buttons are let go.
+	// which gets the mouse until the buttons are let go. webDPI, webW and
+	// webH are the client area the web views' visuals were placed at, whose
+	// change a resizing stretches them by.
 	layer                *webLayer
 	placed               []platform.WebViewPlacement
 	stacked              []*window
 	webHover, webCapture *window
+	webDPI               int
+	webW, webH           int32
+	webStretched         bool
 }
 
 func registerSurfaceClass() {
@@ -815,14 +821,50 @@ func (s *surface) CaptureKeys(on bool) { s.capture = on }
 
 func (s *surface) SetCursor(c platform.Cursor) {
 	s.cursor = c
+	if s.ownsCursor() {
+		procSetCursor.Call(cursorHandle(c))
+	}
+}
+
+// ownsCursor reports whether the surface currently controls the OS cursor, so
+// SetCursor may apply the new cursor immediately without overwriting one owned
+// by a native move loop (StartDrag), OLE drag (DoDragDrop), another capturing
+// window, or an overlapping window.
+func (s *surface) ownsCursor() bool {
+	if s.hwnd == 0 || s.dragSource != nil || s.w != nil && s.w.dragging {
+		return false
+	}
+	if cap, _, _ := procGetCapture.Call(); cap != 0 {
+		return cap == s.hwnd
+	}
 	var pt point
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); ok == 0 {
+		return false
+	}
+	under, _, _ := procWindowFromPoint.Call(uintptr(uint32(pt.X)) | uintptr(uint32(pt.Y))<<32)
 	procScreenToClient.Call(s.hwnd, uintptr(unsafe.Pointer(&pt)))
 	var r rect
 	procGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&r)))
-	if pt.X >= r.Left && pt.Y >= r.Top && pt.X < r.Right && pt.Y < r.Bottom {
-		procSetCursor.Call(cursorHandle(c))
+	return s.canApplyCursor(0, under, pt, r)
+}
+
+// canApplyCursor reports whether the surface may write the OS cursor given the
+// thread's capture window, the window under the pointer, the pointer in client
+// coordinates, and the surface's client rectangle.
+func (s *surface) canApplyCursor(capture, under uintptr, pt point, client rect) bool {
+	if s.hwnd == 0 || s.dragSource != nil || s.w != nil && s.w.dragging {
+		return false
 	}
+	if capture != 0 {
+		return capture == s.hwnd
+	}
+	if under == 0 {
+		return false
+	}
+	if under != s.hwnd && (s.w == nil || s.w.caption == nil || under != s.w.caption.snap) {
+		return false
+	}
+	return pt.X >= client.Left && pt.Y >= client.Top && pt.X < client.Right && pt.Y < client.Bottom
 }
 
 func cursorHandle(c platform.Cursor) uintptr {
@@ -1114,6 +1156,10 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			}
 			return 0, true
 		}
+		if wp == timerDManip {
+			s.dm.updateNow() // no KillTimer: it runs until the gesture ends
+			return 0, true
+		}
 	}
 	switch m {
 	case wmPaint:
@@ -1147,19 +1193,44 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	case wmEraseBkgnd:
 		return 1, true
 	case wmSize:
+		nw, nh := int32(loword(lp)), int32(hiword(lp))
 		if s.layer != nil {
-			// The web views keep their place in DIPs, in other pixels after
-			// a change of DPI.
-			for _, v := range s.w.webViews {
-				v.placeEmbedded()
+			// The window's frame stretches over its client area as it
+			// resizes, and the hole in it with that: the web views'
+			// visuals take the stretch until the frame of the new size
+			// places them, from the area that frame's placement laid out
+			// at (#2870). After a change of DPI, they keep their place in
+			// DIPs, in other pixels.
+			if sx, sy, ok := webStretch(s.dpi(), s.webDPI, s.webW, s.webH, nw, nh); ok && stretchWebViews != nil {
+				for _, v := range s.w.webViews {
+					stretchWebViews(v, sx, sy)
+				}
+				s.webStretched = true
+			} else if nw > 0 && nh > 0 {
+				for _, v := range s.w.webViews {
+					v.placeEmbedded()
+				}
+				s.webDPI, s.webW, s.webH = s.dpi(), nw, nh
+				s.webStretched = false
 			}
 			s.layer.commit()
 		}
-		s.dm.resize(int32(loword(lp)), int32(hiword(lp)))
+		s.dm.resize(nw, nh)
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceResize})
 		// Draw at once, so the content follows the window while it is
 		// resized.
 		s.drawNow()
+		// If the frame at the new size kept every web view at the same
+		// placement, PlaceWebViews did not run: undo the temporary stretch
+		// so fixed-size or unmoved views are not left scaled or displaced.
+		if s.layer != nil && s.webStretched && nw > 0 && nh > 0 {
+			for _, v := range s.w.webViews {
+				v.placeEmbedded()
+			}
+			s.webDPI, s.webW, s.webH = s.dpi(), nw, nh
+			s.webStretched = false
+			s.layer.commit()
+		}
 		return 0, true
 	case wmPointerHitTest:
 		s.dm.hitTest(wp)

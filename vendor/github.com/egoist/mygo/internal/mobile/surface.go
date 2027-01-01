@@ -3,6 +3,7 @@ package mobile
 import (
 	"math"
 	"runtime"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -283,22 +284,25 @@ func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 	if !s.accessOn {
 		return
 	}
-	changed := old == nil || len(old.Nodes) != len(tree.Nodes) || old.Focus != tree.Focus
-	if !changed {
-		for i := range tree.Nodes {
-			a, b := &old.Nodes[i], &tree.Nodes[i]
-			if a.ID != b.ID || a.Label != b.Label || a.Value != b.Value || a.Bounds != b.Bounds || a.States != b.States ||
-				a.Now != b.Now || a.Min != b.Min || a.Max != b.Max || a.Actions != b.Actions || a.Description != b.Description {
-				changed = true
-				break
-			}
+	layout := old == nil || len(old.Nodes) != len(tree.Nodes) || old.Focus != tree.Focus
+	changed := layout || !slices.Equal(old.HitOrder, tree.HitOrder)
+	for i := range tree.Nodes {
+		if layout {
+			break
 		}
+		a, b := &old.Nodes[i], &tree.Nodes[i]
+		layout = a.ID != b.ID || a.Bounds != b.Bounds
+		changed = changed || layout || a.Visible != b.Visible || a.Label != b.Label || a.Value != b.Value || a.States != b.States ||
+			a.Now != b.Now || a.Min != b.Min || a.Max != b.Max || a.Actions != b.Actions || a.Description != b.Description
 	}
 	if changed {
-		s.w.b.call(&wire.AccessibilityChanged{ID: s.w.id, Focus: int(tree.Focus)}, nil)
+		s.w.b.call(&wire.AccessibilityChanged{ID: s.w.id, Focus: int(tree.Focus), Layout: layout}, nil)
 	}
 	for _, a := range tree.Announcements {
 		s.w.b.call(&wire.Announce{Text: a}, nil)
+	}
+	for _, a := range tree.Alerts {
+		s.w.b.call(&wire.Announce{Text: a, Interrupt: true}, nil)
 	}
 }
 
@@ -697,6 +701,15 @@ func (s *surface) accessTree() []byte {
 		return w.Buf
 	}
 	nodes := s.access.Nodes
+	var rank []int
+	if len(s.access.HitOrder) == len(nodes) {
+		rank = make([]int, len(nodes))
+		for order, idx := range s.access.HitOrder {
+			if idx >= 0 && idx < len(nodes) {
+				rank[idx] = order
+			}
+		}
+	}
 	covered := make([]bool, len(nodes))
 	emitted := make([]int, len(nodes))
 	for i := range nodes {
@@ -724,6 +737,10 @@ func (s *surface) accessTree() []byte {
 		}
 		covered[i] = inCovered || n.Label != "" && accessCoversContent(n.Role)
 		emitted[i] = int(n.ID)
+		order := i
+		if rank != nil {
+			order = rank[i]
+		}
 		w.Int(int(n.ID))
 		w.Int(parent)
 		w.Int(int(n.Role))
@@ -734,9 +751,14 @@ func (s *surface) accessTree() []byte {
 		w.Float(n.Bounds.Y)
 		w.Float(n.Bounds.W)
 		w.Float(n.Bounds.H)
+		w.Float(n.Visible.X)
+		w.Float(n.Visible.Y)
+		w.Float(n.Visible.W)
+		w.Float(n.Visible.H)
 		w.Int(int(n.States))
 		w.Int(int(n.Actions))
 		w.Int(n.Level)
+		w.Int(order)
 	}
 	return w.Buf
 }
@@ -777,13 +799,17 @@ func (s *surface) accessAction(node int, action string) bool {
 		"press": platform.AccessPress, "focus": platform.AccessFocus, "increment": platform.AccessIncrement,
 		"decrement": platform.AccessDecrement, "scrollIntoView": platform.AccessScrollIntoView,
 		"expand": platform.AccessExpand, "collapse": platform.AccessCollapse,
+		"scrollUp": platform.AccessScrollUp, "scrollDown": platform.AccessScrollDown,
+		"scrollLeft": platform.AccessScrollLeft, "scrollRight": platform.AccessScrollRight,
 	}
 	k, ok := kinds[action]
 	if !ok {
 		return false
 	}
-	s.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: uint64(node), Action: k})
-	return true
+	did := s.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: uint64(node), Action: k})
+	// Scrolling alone says whether it did anything: the screen reader
+	// tells that an end is reached.
+	return did || k < platform.AccessScrollUp
 }
 
 // handleSurface handles the events of surfaces, and reports whether op

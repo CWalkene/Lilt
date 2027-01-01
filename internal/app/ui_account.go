@@ -512,6 +512,7 @@ func (a *app) signedIn(prof *qqmusic.Profile) {
 	samePreview := prof != nil && !a.profileVerified && a.homeAccount != nil && a.homeAccount.UserID == prof.UserID
 	a.accountRestore = accountRestoreState{gen: a.accountRestore.gen + 1}
 	if sameVerified {
+		a.refreshRecent()
 		a.profile, a.homeAccount, a.profileVerified = prof, prof, true
 		a.restoreSession()
 		if a.pl != nil && a.pl.Err() == qqmusic.ErrLoginRequired.Error() {
@@ -537,6 +538,8 @@ func (a *app) signedIn(prof *qqmusic.Profile) {
 	a.resetSongFans()
 	a.profileVerified = prof != nil
 	a.homeAccount = prof
+	a.selectRecentAccount()
+	a.refreshRecent()
 	if !samePreview {
 		a.resetPlayHistory()
 	}
@@ -566,6 +569,8 @@ func (a *app) signedIn(prof *qqmusic.Profile) {
 	a.purchasedScroll = [2]listScrollState{}
 	a.searches = map[route]*searchData{}
 	a.square = squareState{gen: a.square.gen + 1}
+	a.fmScenes, a.fmLoading, a.fmSheetOpen = nil, false, false
+	a.pendingRadio = nil
 	if samePreview {
 		if a.route.page != pageHome && a.route.page != pageDaily {
 			a.load(a.route)

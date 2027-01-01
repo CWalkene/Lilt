@@ -232,6 +232,9 @@ func (a *app) switchRoot(r route) {
 		a.mobileSuggestReset()
 	}
 	if len(a.history) == 0 && a.route == r {
+		if r.page == pageRecent {
+			a.refreshRecent()
+		}
 		a.refreshView()
 		return
 	}
@@ -299,6 +302,8 @@ func (a *app) show(r route) {
 // load loads what the page of r shows, unless it has.
 func (a *app) load(r route) {
 	switch r.page {
+	case pageRecent:
+		a.refreshRecent()
 	case pageHome, pageDaily:
 		a.freshenHome()
 	case pagePlaylist:
@@ -329,6 +334,8 @@ func (a *app) load(r route) {
 		}
 	case pageSquare:
 		a.loadSquare()
+	case pageFM:
+		a.loadFMScenes()
 	}
 }
 
@@ -756,85 +763,11 @@ func (a *app) pageTop() {
 	})
 }
 
-func (a *app) homeContentDigest(now time.Time) uint64 {
-	h := fnv.New64a()
-	var buf [8]byte
-	putU64 := func(v uint64) {
-		for k := range 8 {
-			buf[k] = byte(v >> (k * 8))
-		}
-		_, _ = h.Write(buf[:])
-	}
-	putBool := func(v bool) {
-		if v {
-			buf[0] = 1
-		} else {
-			buf[0] = 0
-		}
-		_, _ = h.Write(buf[:1])
-	}
-	putStr := func(s string) {
-		_, _ = h.Write([]byte(s))
-		_, _ = h.Write([]byte{0})
-	}
-	putU64(uint64(now.Hour()))
-	day := a.dailyCardDate(now)
-	putU64(uint64(day.Year()*10000 + int(day.Month())*100 + day.Day()))
-	putBool(a.homeLoading)
-	putStr(a.homeErr)
-	putBool(a.homeDailyPending())
-	putBool(a.canRefreshSongShelves())
-	putU64(a.membershipRevision())
-	if profile := a.homeProfile(); profile != nil {
-		putBool(true)
-		putU64(uint64(profile.UserID))
-		putStr(profile.Nickname)
-	} else {
-		putBool(false)
-	}
-	putU64(uint64(len(a.daily)))
-	for i := range a.daily {
-		tr := &a.daily[i]
-		putU64(uint64(tr.ID))
-		if i < 3 {
-			putStr(tr.Name)
-			putStr(tr.Album.PicURL)
-			putStr(tr.ArtistNames())
-		}
-	}
-	if a.songShelves != nil {
-		putBool(true)
-		putBool(a.songShelves.loading)
-		putU64(uint64(len(a.songShelves.shelves)))
-		for i := range a.songShelves.shelves {
-			sh := &a.songShelves.shelves[i]
-			putStr(sh.Title)
-			putU64(uint64(len(sh.Tracks)))
-			for j := range sh.Tracks {
-				tr := &sh.Tracks[j]
-				putU64(uint64(tr.ID))
-				putBool(tr.Playable())
-				putBool(tr.PaidPlay)
-				putStr(tr.Name)
-				putStr(tr.Album.PicURL)
-				putStr(tr.ArtistNames())
-			}
-		}
-	} else {
-		putBool(false)
-	}
-	putU64(playlistListDigest(a.recPlaylists))
-	putU64(playlistListDigest(a.featured))
-	putU64(uint64(len(a.charts)))
-	return h.Sum64()
-}
-
 func (a *app) content() {
 	c := ui.Current()
 	type contentKey struct {
 		page         pageKind
 		rev          uint64
-		homeDigest   uint64
 		size         ui.Size
 		reduceMotion bool
 	}
@@ -851,7 +784,7 @@ func (a *app) content() {
 		return !a.npOpenTarget() && np.progress.Get() > 0
 	})
 	ui.DynamicOn(func() contentKey {
-		rev := a.viewRevision()
+		rev := a.pageRevision()
 		size := c.Size().Get()
 		reduceMotion := c.Preferences().ReduceMotion
 		if haveShown && !pulled.Get() {
@@ -862,12 +795,7 @@ func (a *app) content() {
 				return shown
 			}
 		}
-		next := contentKey{page: a.route.page, rev: rev, size: size, reduceMotion: reduceMotion}
-		if a.route.page == pageHome {
-			next.rev = 0
-			next.homeDigest = a.homeContentDigest(c.Now())
-		}
-		shown = next
+		shown = contentKey{page: a.route.page, rev: rev, size: size, reduceMotion: reduceMotion}
 		haveShown = true
 		return shown
 	}, func(contentKey) {

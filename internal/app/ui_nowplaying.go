@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/glass"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -440,7 +441,7 @@ func (a *app) nowPlayingBody(track func() *qqmusic.Track, selectedPane func() in
 					ui.Column().Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.Gap(4)).Children(func() {
 						ui.DynamicOn(func() string { a.viewRevision(); return pl.Radio() }, func(radio string) {
 							if radio != "" {
-								a.radioChip(radio)
+								a.radioChip(radio, coverSize)
 							}
 						})
 						musicText(tr.Name).Style(mygostyle.FontSize(22), mygostyle.FontWeight(700), mygostyle.LetterSpacing(-0.3), mygostyle.SingleLine(true))
@@ -772,9 +773,22 @@ func (a *app) choosePane(i int) {
 	a.refreshView()
 }
 
-// radioChip says which radio plays, over the title: a click on it, or on
-// its cross, leaves the radio, playing on the song.
-func (a *app) radioChip(name string) {
+// npPill sits closer to the cover than a transient notification.
+func npPill() ui.Element {
+	c := ui.Current()
+	look := ui.NewMemo(func() toastStyle { return toastStyleFor(c.Theme(), true) })
+	return pillSurface(ui.Row(), pillRadius, look.Get).Style(
+		mygostyle.Shadow(mygostyle.BoxShadow{Y: 3, Blur: 10, Spread: -2, Color: radixBlack(4)}),
+	)
+}
+
+// radioChip says which radio plays, over the title. FM offers an inline mode
+// switcher beside its exit button; heart mode leaves on click.
+func (a *app) radioChip(name string, coverSize float32) {
+	if strings.HasPrefix(name, "fm:") {
+		a.fmNowPlayingChipBar(name, coverSize)
+		return
+	}
 	icon, exit := iconRadio, "退出电台"
 	if name == heartRadio {
 		icon, exit = iconHeartFill, "退出心动模式"
@@ -791,6 +805,85 @@ func (a *app) radioChip(name string) {
 		ui.Icon(iconX).Style(mygostyle.Width(11), mygostyle.Height(11), ui.LiveOpacity(cross))
 	})
 	chip.OnClick(a.action(a.exitRadio))
+}
+
+func (a *app) fmNowPlayingChipBar(name string, coverSize float32) {
+	open := ui.NewSignal(false)
+	ui.Watch(func() bool {
+		a.viewRevision()
+		return a.npOpenFlag()
+	}, func(shown, _ bool) {
+		if !shown {
+			open.Set(false)
+		}
+	})
+	npPill().Key("radio-chip-bar").Style(
+		mygostyle.Height(26), mygostyle.Align(mygostyle.Center),
+		mygostyle.AlignSelf(mygostyle.Start), mygostyle.Margin(0, 0, 6, 0),
+		mygostyle.Overflow(mygostyle.Clip),
+	).Children(func() {
+		sw := ui.ButtonBase().Key("radio-switch").Label("切换电台模式").Tooltip("切换电台模式").FocusRing(false).Style(
+			mygostyle.Height(26), mygostyle.Padding(0, 8, 0, 10), mygostyle.Gap(6),
+			mygostyle.Align(mygostyle.Center), mygostyle.Radius(999, 0, 0, 999),
+		)
+		buttonFeedback(sw, radixSage(true, 12), white, radixWhite(2), radixWhite(3), 0.98, false)
+		sw.Children(func() {
+			ui.Icon(iconRadio).Style(mygostyle.Width(12), mygostyle.Height(12), mygostyle.NoShrink(true))
+			ui.Text(func() string {
+				a.viewRevision()
+				if pending, ok := a.fmPendingScene(); ok {
+					return "调频中 · " + pending.Name
+				}
+				return radioLabel(name)
+			}).Style(mygostyle.FontSize(11.5), mygostyle.FontWeight(500), mygostyle.LetterSpacing(0.15),
+				mygostyle.SingleLine(true), mygostyle.MaxWidth(200), mygostyle.Ellipsis("…"))
+			ui.Icon(iconDown).Style(mygostyle.Width(10.5), mygostyle.Height(10.5), mygostyle.NoShrink(true), mygostyle.Rotate(func() float32 {
+				if open.Get() {
+					return 180
+				}
+				return 0
+			}), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond}, Pose: true}))
+		})
+		sw.OnClick(a.action(func() {
+			next := !open.Peek()
+			if next {
+				a.loadFMScenes()
+			}
+			open.Set(next)
+		}))
+
+		// Align with the chip. Its 36px top margin minus the popup gap
+		// leaves 28px below the cover. The wall has no cover above the chip.
+		const gap = 8
+		width, maxHeight, side := float32(328), float32(328), ui.SideBottom
+		if coverSize > 0 {
+			width = max(260, coverSize*0.9)
+			maxHeight = max(220, coverSize*0.85+36-gap)
+			side = ui.SideTop
+		}
+		ui.PopoverBase(sw, open, func(panel ui.Element) {
+			panel.Key("np-fm-popover").Style(mygostyle.Enter(mygostyle.Y(6), mygostyle.Scale(0.96), mygostyle.Opacity(0)), npPopoverMotion())
+			ui.Column().Style(
+				mygostyle.Width(width), mygostyle.MaxHeight(maxHeight), npGlassSurfaceAttrs(),
+				mygostyle.Exit(mygostyle.Y(4), mygostyle.Scale(0.97), mygostyle.Opacity(0)), npPopoverMotion(),
+			).Material(glass.Blur{Radius: 28}).Children(func() {
+				a.fmNowPlayingChoices(open)
+			})
+		}, ui.Placement{Side: side, Align: mygostyle.Start, Offset: gap})
+
+		ui.Box().Style(mygostyle.Width(1), mygostyle.Height(10), mygostyle.Background(radixWhite(4)))
+
+		exit := ui.ButtonBase().Key("radio-chip").Label("退出电台").Tooltip("退出电台").FocusRing(false).Style(
+			mygostyle.Width(28), mygostyle.Height(26), mygostyle.Padding(0, 2, 0, 0),
+			mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+			mygostyle.Radius(0, 999, 999, 0),
+		)
+		buttonFeedback(exit, radixWhite(9), white, radixWhite(2), radixWhite(3), 0.94, false)
+		exit.Children(func() {
+			ui.Icon(iconX).Style(mygostyle.Width(10.5), mygostyle.Height(10.5))
+		})
+		exit.OnClick(a.action(a.exitRadio))
+	})
 }
 
 // qualityBadge marks a lossless stream subtly so it blends with the cover backdrop.
@@ -957,13 +1050,6 @@ func (a *app) lyricsPaneIn(tr *qqmusic.Track, w, h float32, coverTop func() floa
 				}
 				return 36
 			}
-			browseActive := ui.NewSignal(!a.lyricBrowseUntil.IsZero())
-			browseFade := ui.AnimateTo(func() float32 {
-				if browseActive.Get() {
-					return 1
-				}
-				return 0
-			}, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
 			frame := ui.Box().Style(mygostyle.Grow(1), mygostyle.MinHeight(0))
 			if w > 0 {
 				frame.Style(mygostyle.MarginBottom(min(h*0.035, 40)))
@@ -982,19 +1068,14 @@ func (a *app) lyricsPaneIn(tr *qqmusic.Track, w, h float32, coverTop func() floa
 							}
 							return 64
 						}, func(t float32) float32 { return 1 - smoothstep(0.05, 0.95, t) }, nil)
-						fadeBottom := a.npEdgeFade("lyrics-fade-bottom", false, win, func() float32 {
-							return 76 + 38*browseFade.Get()
-						}, func(t float32) float32 {
-							bf := browseFade.Peek()
-							end := 0.95 - 0.25*bf
-							return smoothstep(0.04, end, t)
-						}, nil)
-						ui.Effect(func() { browseFade.Get(); fadeBottom.Repaint() })
+						a.npEdgeFade("lyrics-fade-bottom", false, win, func() float32 {
+							return 76
+						}, func(t float32) float32 { return smoothstep(0.04, 0.95, t) }, nil)
 					}
 				})
 				lang := originalLyricsLanguage(lines)
 				hasTranslation := slices.ContainsFunc(lines, func(l lyrics.Line) bool { return l.Translation != "" })
-				a.timedLinesWithBrowse(scroll, lines, func() linesStyle {
+				a.timedLines(scroll, lines, func() linesStyle {
 					a.viewRevision()
 					font := a.lyricsFamily(c)
 					if a.mobile {
@@ -1006,7 +1087,7 @@ func (a *app) lyricsPaneIn(tr *qqmusic.Track, w, h float32, coverTop func() floa
 						size: size, translationSize: 17 * size / lyricsFontSizeDefault,
 						weight: 700, translationWeight: 500, lineHeight: 1.25,
 					}
-				}, nil, nil, browseActive)
+				}, nil, nil)
 			})
 		}
 	})
@@ -1105,10 +1186,6 @@ func lyricLineOpacity(i, cur int) float32 {
 // timedLines keeps rows mounted while the current line and its word colors
 // advance. Its timer sleeps across instrumental gaps and stops when paused.
 func (a *app) timedLines(scroll ui.Element, lines []lyrics.Line, appearance func() linesStyle, blank func(int, time.Duration) bool, foot func()) {
-	a.timedLinesWithBrowse(scroll, lines, appearance, blank, foot, nil)
-}
-
-func (a *app) timedLinesWithBrowse(scroll ui.Element, lines []lyrics.Line, appearance func() linesStyle, blank func(int, time.Duration) bool, foot func(), browseOut *ui.Signal[bool]) {
 	c := ui.Current()
 	place := a.lyricScroll
 	pl := a.pl
@@ -1167,10 +1244,7 @@ func (a *app) timedLinesWithBrowse(scroll ui.Element, lines []lyrics.Line, appea
 		}
 	})
 
-	browse := browseOut
-	if browse == nil {
-		browse = ui.NewSignal(!a.lyricBrowseUntil.IsZero())
-	}
+	browse := ui.NewSignal(!a.lyricBrowseUntil.IsZero())
 	var cancelBrowse func()
 	stopBrowseTimer := func() {
 		if cancelBrowse != nil {
